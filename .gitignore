@@ -1,0 +1,8 @@
+node_modules
+dist
+out
+data/*.sqlite
+data/*.sqlite-*
+data/receipts
+data/labels
+*.log

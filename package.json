@@ -1,0 +1,19 @@
+{
+  "name": "sleuk-mon-mart",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Sleuk Mon Mart POS. Backend and frontend are separate packages.",
+  "workspaces": ["shared", "backend", "frontend"],
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  },
+  "scripts": {
+    "dev": "concurrently -n api,ui -c green,cyan \"npm run dev -w backend\" \"npm run dev -w frontend\"",
+    "dev:backend": "npm run dev -w backend",
+    "dev:frontend": "npm run dev -w frontend",
+    "build": "npm run build -w frontend && npm run build -w backend",
+    "test": "npm run test -w shared && npm run test -w backend",
+    "daemon": "npm run daemon -w backend"
+  }
+}
