@@ -1,4 +1,4 @@
-import type { ActionResult, CdpSnapshot, ProductView, RecentOrder, Snapshot, XReport } from '@sleuk/shared/types.ts'
+import type { ActionResult, AdminImportReport, AdminSalesReport, AdminStockRow, CdpSnapshot, ProductView, RecentOrder, Snapshot, XReport } from '@sleuk/shared/types.ts'
 
 const TOKEN_KEY = 'sleuk.token'
 
@@ -67,10 +67,14 @@ export const api = {
   resolve: (body: { paymentId: string; rrn: string; auth: string; brand: string }) =>
     request<ActionResult>('/api/card/resolve', { method: 'POST', body: JSON.stringify(body) }),
   report: () => request<ActionResult<XReport>>('/api/report/x'),
+  adminStock: () => request<ActionResult<AdminStockRow[]>>('/api/admin/stock'),
+  adminSales: () => request<ActionResult<AdminSalesReport>>('/api/admin/sales'),
+  adminImports: () => request<ActionResult<AdminImportReport>>('/api/admin/imports'),
   recent: () => request<{ ok: true; orders: RecentOrder[] }>('/api/orders/recent'),
   refund: (id: string) => request<ActionResult>(`/api/orders/${id}/refund`, { method: 'POST', body: '{}' }),
   stock: () => request<{ ok: boolean; rows?: Record<string, string | number | null>[]; error?: string }>('/api/stock'),
   receive: (body: Record<string, string>) => request<ActionResult>('/api/stock/receive', { method: 'POST', body: JSON.stringify(body) }),
+  addProduct: (body: Record<string, string>) => request<ActionResult>('/api/stock/product', { method: 'POST', body: JSON.stringify(body) }),
   writeOff: (body: Record<string, string>) => request<ActionResult>('/api/stock/writeoff', { method: 'POST', body: JSON.stringify(body) }),
   count: (productId: string, counted: string) => request<ActionResult>('/api/stock/count', { method: 'POST', body: JSON.stringify({ productId, counted }) }),
   label: (productId: string) => request<ActionResult>('/api/labels', { method: 'POST', body: JSON.stringify({ productId, copies: 1 }) }),

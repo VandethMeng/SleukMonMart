@@ -71,7 +71,10 @@ export interface CdpSnapshot {
   grandUsd: string | null
   grandKhrExact: string | null
   dueKhrCash: string | null
+  subtotalUsd: string | null
+  discountUsd: string | null
   lines: { nameEn: string; nameKm: string; qty: string; lineUsd: string }[]
+  promoNote: { en: string; km: string } | null
   cash?: {
     tendered: string
     tenderCurrency: Currency
@@ -157,4 +160,61 @@ export interface RecentOrder {
   completedAt: string
   cashier: string
   methods: string
+}
+
+export interface AdminStockRow {
+  id: string
+  sku: string
+  nameEn: string
+  nameKm: string
+  category: string
+  priceUsd: string
+  onHand: string
+  reorderPoint: string
+  nextExpiry: string | null
+  low: boolean
+}
+
+export interface AdminSaleRow {
+  id: string
+  ticketNo: number
+  kind: 'sale' | 'refund'
+  completedAt: string
+  cashier: string
+  methods: string
+  subtotalUsd: string
+  discountUsd: string
+  taxUsd: string
+  grandUsd: string
+}
+
+export interface AdminSalesReport {
+  saleCount: number
+  refundCount: number
+  grossUsd: string
+  discountUsd: string
+  refundUsd: string
+  netUsd: string
+  rows: AdminSaleRow[]
+}
+
+export interface AdminImportRow {
+  id: string
+  receivedAt: string
+  batchCode: string
+  sku: string
+  nameEn: string
+  nameKm: string
+  qty: string
+  unitCostUsd: string
+  costUsd: string
+  expiry: string | null
+  receivedBy: string
+}
+
+export interface AdminImportReport {
+  receiptCount: number
+  qty: string
+  costUsd: string
+  rows: AdminImportRow[]
 }

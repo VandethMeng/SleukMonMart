@@ -3,6 +3,7 @@ import type { ActionResult, ProductView, Snapshot } from '@sleuk/shared/types.ts
 import { formatKhr, formatUsd } from '@sleuk/shared/money.ts'
 import { api, getToken, setToken, type ExtensionCatalog, type TenderCatalog } from './api'
 import { Customer } from './Customer'
+import { AdminDashboard } from './Admin'
 import { frontendExtensions } from '../extensions/registry'
 
 type Lang = 'en' | 'km'
@@ -22,6 +23,7 @@ function Cashier() {
   const [query, setQuery] = useState('')
   const [qty, setQty] = useState('1')
   const [view, setView] = useState<'sell' | 'stock' | 'report'>('sell')
+  const [desk, setDesk] = useState<'admin' | 'till'>('till')
   const [tender, setTender] = useState<TenderCatalog | null>(null)
   const [age, setAge] = useState<{ id: string; nameEn: string; nameKm: string; minAge: number } | null>(null)
   const [matches, setMatches] = useState<ProductView[]>([])
@@ -55,6 +57,7 @@ function Cashier() {
 
   useEffect(() => {
     if (!snap?.user) return
+    if (snap.user.perms.includes('report.admin')) setDesk('admin')
     void api.products().then((res) => res.ok && setProducts(res.products))
     const timer = setInterval(() => {
       void api.snapshot().then((res) => res.ok && setSnap(res.snapshot))
@@ -82,12 +85,13 @@ function Cashier() {
     return (
       <main className="shell">
         <header className="bar">
-          <div className="brand">Sleuk Mon Mart<small>ស្លឹកមន ម៉ាត</small></div>
+          <div className="brand"><img src="/logo.jpg" alt="Sleuk Morn Coffee" /><span>Sleuk Mon Mart<small>ស្លឹកមន ម៉ាត</small></span></div>
           <span className="spacer" />
           <button className="lang" onClick={() => setLang(lang === 'en' ? 'km' : 'en')}>{lang === 'en' ? 'ខ្មែរ' : 'EN'}</button>
         </header>
         <section className="pin-wrap">
           <div className="card">
+            <img className="login-logo" src="/logo.jpg" alt="Sleuk Morn Coffee" />
             <h1>{t('Cashier PIN', 'លេខសម្ងាត់')}</h1>
             <p className="hint">{t('Training: Dara 1234, Sokha 2468, Vanna 1357, Pisey 3579', 'សាកល្បង៖ Dara 1234, Sokha 2468, Vanna 1357, Pisey 3579')}</p>
             <div className="pin-display">{'•'.repeat(pin.length)}</div>
@@ -122,6 +126,18 @@ function Cashier() {
     )
   }
 
+  if (snap.user.perms.includes('report.admin') && desk === 'admin') {
+    return (
+      <AdminDashboard
+        lang={lang}
+        snap={snap}
+        onSell={() => setDesk('till')}
+        onLang={() => setLang(lang === 'en' ? 'km' : 'en')}
+        onLogout={async () => { await api.logout(); setToken(null); setSnap(null); setDesk('till') }}
+      />
+    )
+  }
+
   if (!snap.shift && snap.user.perms.includes('shift.open')) {
     return <ShiftOpen lang={lang} onDone={(next) => setSnap(next)} onToast={show} toast={toast} />
   }
@@ -133,7 +149,7 @@ function Cashier() {
   return (
     <main className="shell">
       <header className="bar">
-        <div className="brand">{snap.storeNameEn}<small>{snap.storeNameKm}</small></div>
+        <div className="brand"><img src="/logo.jpg" alt="" /><span>{snap.storeNameEn}<small>{snap.storeNameKm}</small></span></div>
         <span className="pill">{snap.user.name} · {snap.user.role}</span>
         <span className="pill">1 USD = {formatKhr(snap.fxRate)}</span>
         <span className={`pill ${snap.hardware.printer === 'ready' ? '' : 'warn'}`}>Printer {snap.hardware.printer}</span>
@@ -142,6 +158,7 @@ function Cashier() {
         {catalog?.uiSlots.map((slot) => <span className="ext-chip" key={slot.id}>{lang === 'km' ? slot.labelKm : slot.labelEn}</span>)}
         {frontendExtensions.filter((ext) => ext.slot === 'status').map((ext) => <span key={ext.id}>{ext.render(lang)}</span>)}
         <span className="spacer" />
+        {snap.user.perms.includes('report.admin') ? <button onClick={() => setDesk('admin')}>{t('Reports', 'របាយការណ៍')}</button> : null}
         {snap.user.perms.includes('stock.read') ? <button onClick={() => setView(view === 'stock' ? 'sell' : 'stock')}>{t('Stock', 'ស្តុក')}</button> : null}
         {snap.user.perms.includes('report.z') ? <button onClick={() => setView(view === 'report' ? 'sell' : 'report')}>{t('X report', 'របាយការណ៍')}</button> : null}
         <button onClick={() => window.open('/customer', 'customer', 'popup=yes,width=1024,height=768')}>{t('Customer', 'អតិថិជន')}</button>
@@ -152,7 +169,7 @@ function Cashier() {
       {snap.recovery ? <Recovery snap={snap} onDone={apply} /> : null}
       {snap.lowStock.length ? <div className="bar"><span className="pill warn">{t('Low stock', 'ស្តុកទាប')}: {snap.lowStock.map((s) => s.nameEn).join(', ')}</span></div> : null}
 
-      {view === 'stock' ? <StockPanel lang={lang} onToast={show} /> : null}
+      {view === 'stock' ? <StockPanel lang={lang} onToast={show} canModify={snap.user.perms.includes('stock.grn')} /> : null}
       {view === 'report' ? <ReportPanel lang={lang} /> : null}
       {view === 'sell' ? (
         <section className="sale">
@@ -389,7 +406,7 @@ function Recovery({ snap, onDone }: { snap: Snapshot; onDone: (r: ActionResult) 
   )
 }
 
-function StockPanel({ lang, onToast }: { lang: Lang; onToast: (s: string) => void }) {
+function StockPanel({ lang, onToast, canModify }: { lang: Lang; onToast: (s: string) => void; canModify: boolean }) {
   const [rows, setRows] = useState<Record<string, string | number | null>[]>([])
   const load = () => void api.stock().then((res) => res.rows && setRows(res.rows))
   useEffect(() => { load() }, [])
@@ -406,9 +423,13 @@ function StockPanel({ lang, onToast }: { lang: Lang; onToast: (s: string) => voi
               <td>{row.on_hand}</td>
               <td>{row.next_expiry}</td>
               <td>
-                <button onClick={async () => { const r = await api.receive({ productId: String(row.id), qty: '6', cost: '0.20', expiry: '', batchCode: 'GRN' }); onToast(r.ok ? r.toast || 'Received' : r.error); load() }}>+6</button>
-                <button onClick={async () => { const r = await api.writeOff({ productId: String(row.id), qty: '1', reason: 'damage' }); onToast(r.ok ? 'Written off' : r.error); load() }}>Damage 1</button>
-                <button onClick={async () => { const r = await api.count(String(row.id), String(row.on_hand)); onToast(r.ok ? 'Counted' : r.error); load() }}>Count</button>
+                {canModify ? (
+                  <>
+                    <button onClick={async () => { const r = await api.receive({ productId: String(row.id), qty: '6', cost: '0.20', expiry: '', batchCode: 'GRN' }); onToast(r.ok ? r.toast || 'Received' : r.error); load() }}>+6</button>
+                    <button onClick={async () => { const r = await api.writeOff({ productId: String(row.id), qty: '1', reason: 'damage' }); onToast(r.ok ? 'Written off' : r.error); load() }}>Damage 1</button>
+                    <button onClick={async () => { const r = await api.count(String(row.id), String(row.on_hand)); onToast(r.ok ? 'Counted' : r.error); load() }}>Count</button>
+                  </>
+                ) : null}
                 <button onClick={async () => { const r = await api.label(String(row.id)); onToast(r.ok ? r.toast || 'Label' : r.error) }}>Label</button>
               </td>
             </tr>
@@ -423,11 +444,11 @@ function StockOnly({ lang, snap, onLogout }: { lang: Lang; snap: Snapshot; onLog
   return (
     <main className="shell">
       <header className="bar">
-        <div className="brand">{snap.storeNameEn}<small>{snap.user?.name}</small></div>
+        <div className="brand"><img src="/logo.jpg" alt="" /><span>{snap.storeNameEn}<small>{snap.user?.name}</small></span></div>
         <span className="spacer" />
         <button onClick={onLogout}>{lang === 'km' ? 'ចាកចេញ' : 'Sign out'}</button>
       </header>
-      <StockPanel lang={lang} onToast={() => undefined} />
+      <StockPanel lang={lang} onToast={() => undefined} canModify={Boolean(snap.user?.perms.includes('stock.grn'))} />
     </main>
   )
 }

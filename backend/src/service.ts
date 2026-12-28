@@ -31,7 +31,10 @@ import type {
   RecentOrder,
   RoleId,
   Snapshot,
-  XReport
+  XReport,
+  AdminStockRow,
+  AdminSalesReport,
+  AdminImportReport
 } from '@sleuk/shared/types.ts'
 
 type Row = Record<string, any>
@@ -156,13 +159,19 @@ export class PosService {
       grandUsd: order?.dueUsd ?? order?.grandUsd ?? null,
       grandKhrExact: order?.dueKhrExact ?? null,
       dueKhrCash: order?.dueKhrCash ?? null,
-      lines: (order?.lines ?? []).slice(-6).map((l) => ({
+      subtotalUsd: order?.subtotalUsd ?? null,
+      discountUsd: order && Number(order.discountUsd) > 0 ? order.discountUsd : null,
+      lines: (order?.lines ?? []).map((l) => ({
         nameEn: l.nameEn,
         nameKm: l.nameKm,
         qty: l.qty,
         lineUsd: l.extendedUsd
       })),
-      promo: { en: 'Ice coffee $0.75 all day', km: 'កាហ្វេទឹកកក $0.75 ពេញមួយថ្ងៃ' }
+      promoNote:
+        order && Number(order.discountUsd) > 0 && order.promoNoteEn
+          ? { en: order.promoNoteEn, km: order.promoNoteKm || order.promoNoteEn }
+          : null,
+      promo: { en: 'Welcome', km: 'សូមស្វាគមន៍' }
     }
     if (this.hold?.state === 'thanks') return { ...base, state: 'thanks', thanks: this.hold.thanks }
     if (this.hold?.state === 'cash') return { ...base, state: 'cash', cash: this.hold.cash }
@@ -880,6 +889,131 @@ export class PosService {
     return { ok: true, snapshot: this.snapshot(), toast: `Refunded ticket ${order.ticket_no}` }
   }
 
+  adminStock(): ActionResult<AdminStockRow[]> {
+    const gate = this.need('report.admin')
+    if (!gate.ok) return gate
+    const rows = this.db
+      .prepare(
+        `SELECT p.id, p.sku, p.name_en, p.name_km, p.category, p.list_price, p.reorder_point,
+          COALESCE((SELECT SUM(CAST(qty AS REAL)) FROM stock_movements m WHERE m.product_id = p.id), 0) AS on_hand,
+          (SELECT b.expiry_date FROM inventory_batches b WHERE b.product_id = p.id AND b.status = 'active' ORDER BY (b.expiry_date IS NULL), b.expiry_date LIMIT 1) AS next_expiry
+         FROM products p WHERE p.active = 1 ORDER BY p.category, p.name_en`
+      )
+      .all() as Row[]
+    return {
+      ok: true,
+      snapshot: this.snapshot(),
+      data: rows.map((row) => ({
+        id: row.id,
+        sku: row.sku,
+        nameEn: row.name_en,
+        nameKm: row.name_km,
+        category: row.category,
+        priceUsd: fixed(dec(row.list_price), 2),
+        onHand: fixed(dec(row.on_hand), 3),
+        reorderPoint: String(row.reorder_point),
+        nextExpiry: row.next_expiry,
+        low: dec(row.on_hand).lte(dec(row.reorder_point))
+      }))
+    }
+  }
+
+  adminSales(): ActionResult<AdminSalesReport> {
+    const gate = this.need('report.admin')
+    if (!gate.ok) return gate
+    const rows = this.db
+      .prepare(
+        `SELECT o.id, o.ticket_no, o.kind, o.completed_at, o.subtotal_usd, o.discount_usd, o.tax_usd, o.grand_usd, u.display_name AS cashier,
+          (SELECT group_concat(method, '+') FROM payments p WHERE p.order_id = o.id AND p.status = 'approved') AS methods
+         FROM orders o JOIN users u ON u.id = o.cashier_id
+         WHERE o.status = 'completed' AND o.kind IN ('sale', 'refund')
+         ORDER BY o.completed_at DESC, o.ticket_no DESC`
+      )
+      .all() as Row[]
+    let gross = dec(0)
+    let discount = dec(0)
+    let refund = dec(0)
+    let saleCount = 0
+    let refundCount = 0
+    const mapped = rows.map((row) => {
+      const grand = dec(row.grand_usd)
+      if (row.kind === 'refund') {
+        refund = refund.plus(grand)
+        refundCount += 1
+      } else {
+        gross = gross.plus(grand)
+        discount = discount.plus(dec(row.discount_usd || 0))
+        saleCount += 1
+      }
+      return {
+        id: row.id,
+        ticketNo: row.ticket_no,
+        kind: row.kind as 'sale' | 'refund',
+        completedAt: row.completed_at,
+        cashier: row.cashier,
+        methods: row.methods || '',
+        subtotalUsd: fixed(dec(row.subtotal_usd || 0), 2),
+        discountUsd: fixed(dec(row.discount_usd || 0), 2),
+        taxUsd: fixed(dec(row.tax_usd || 0), 2),
+        grandUsd: fixed(grand, 2)
+      }
+    })
+    return {
+      ok: true,
+      snapshot: this.snapshot(),
+      data: {
+        saleCount,
+        refundCount,
+        grossUsd: fixed(gross, 2),
+        discountUsd: fixed(discount, 2),
+        refundUsd: fixed(refund, 2),
+        netUsd: fixed(gross.minus(refund), 2),
+        rows: mapped
+      }
+    }
+  }
+
+  adminImports(): ActionResult<AdminImportReport> {
+    const gate = this.need('report.admin')
+    if (!gate.ok) return gate
+    const rows = this.db
+      .prepare(
+        `SELECT b.id, b.received_at, b.batch_code, b.expiry_date, b.unit_cost_usd,
+          p.sku, p.name_en, p.name_km,
+          COALESCE((SELECT SUM(CAST(m.qty AS REAL)) FROM stock_movements m WHERE m.batch_id = b.id AND m.movement_type = 'grn'), 0) AS qty,
+          COALESCE((SELECT u.display_name FROM stock_movements m JOIN users u ON u.id = m.created_by WHERE m.batch_id = b.id AND m.movement_type = 'grn' LIMIT 1), '') AS received_by
+         FROM inventory_batches b JOIN products p ON p.id = b.product_id
+         ORDER BY b.received_at DESC, p.name_en`
+      )
+      .all() as Row[]
+    let qty = dec(0)
+    let cost = dec(0)
+    const mapped = rows.map((row) => {
+      const lineQty = dec(row.qty)
+      const lineCost = lineQty.mul(dec(row.unit_cost_usd || 0))
+      qty = qty.plus(lineQty)
+      cost = cost.plus(lineCost)
+      return {
+        id: row.id,
+        receivedAt: row.received_at,
+        batchCode: row.batch_code || '',
+        sku: row.sku,
+        nameEn: row.name_en,
+        nameKm: row.name_km,
+        qty: fixed(lineQty, 3),
+        unitCostUsd: fixed(dec(row.unit_cost_usd || 0), 4),
+        costUsd: fixed(lineCost, 2),
+        expiry: row.expiry_date,
+        receivedBy: row.received_by || ''
+      }
+    })
+    return {
+      ok: true,
+      snapshot: this.snapshot(),
+      data: { receiptCount: mapped.length, qty: fixed(qty, 3), costUsd: fixed(cost, 2), rows: mapped }
+    }
+  }
+
   stockList(): Row[] {
     this.need('stock.read')
     return this.db
@@ -897,6 +1031,8 @@ export class PosService {
     if (!gate.ok) return gate
     const qty = dec(input.qty)
     if (qty.lte(0)) return { ok: false, error: 'Quantity must be positive' }
+    const product = this.db.prepare('SELECT id FROM products WHERE id = ? AND active = 1').get(input.productId)
+    if (!product) return { ok: false, error: 'Unknown product' }
     const batchId = randomUUID()
     const at = new Date().toISOString()
     tx(this.db, () => {
@@ -919,6 +1055,63 @@ export class PosService {
     })
     this.bump()
     return { ok: true, snapshot: this.snapshot(), toast: 'Stock received' }
+  }
+
+  createProduct(input: {
+    sku: string
+    nameEn: string
+    nameKm: string
+    category: string
+    price: string
+    barcode: string
+    qty: string
+    cost: string
+    expiry: string
+    batchCode: string
+  }): ActionResult {
+    const gate = this.need('stock.grn')
+    if (!gate.ok) return gate
+    const sku = input.sku.trim().toUpperCase()
+    const nameEn = input.nameEn.trim()
+    const nameKm = input.nameKm.trim() || nameEn
+    if (!sku || !nameEn) return { ok: false, error: 'SKU and name are required' }
+    if (this.db.prepare('SELECT id FROM products WHERE sku = ?').get(sku)) return { ok: false, error: 'SKU already exists' }
+    const barcode = input.barcode.trim() || `2${Date.now()}`.slice(0, 13)
+    if (this.db.prepare('SELECT barcode FROM product_barcodes WHERE barcode = ?').get(barcode)) return { ok: false, error: 'Barcode already exists' }
+    const qty = dec(input.qty || '0')
+    if (qty.lt(0)) return { ok: false, error: 'Quantity cannot be negative' }
+    const id = randomUUID()
+    const at = new Date().toISOString()
+    tx(this.db, () => {
+      this.db
+        .prepare(
+          `INSERT INTO products (id, sku, name_en, name_km, category, list_price, tax_rate, min_age, reorder_point, price_currency)
+           VALUES (?, ?, ?, ?, ?, ?, '0', NULL, '0', 'USD')`
+        )
+        .run(id, sku, nameEn, nameKm, input.category.trim() || 'Grocery', fixed(dec(input.price || '0'), 4))
+      this.db.prepare('INSERT INTO product_barcodes (barcode, product_id, symbology) VALUES (?, ?, ?)').run(barcode, id, 'code128')
+      if (qty.gt(0)) {
+        const batchId = randomUUID()
+        this.db
+          .prepare(
+            `INSERT INTO inventory_batches (id, product_id, batch_code, expiry_date, unit_cost_usd, received_at) VALUES (?, ?, ?, ?, ?, ?)`
+          )
+          .run(batchId, id, input.batchCode.trim() || 'OPEN', input.expiry || null, fixed(dec(input.cost || '0'), 4), at)
+        this.movement({
+          productId: id,
+          batchId,
+          type: 'grn',
+          qty: fixed(qty, 3),
+          cost: fixed(dec(input.cost || '0'), 4),
+          refType: 'grn',
+          refId: batchId,
+          key: randomUUID()
+        })
+      }
+      this.audit('stock.product', 'product', id, input)
+    })
+    this.bump()
+    return { ok: true, snapshot: this.snapshot(), toast: 'Item added' }
   }
 
   writeOff(input: { productId: string; qty: string; reason: 'damage' | 'shrink' | 'expiry_writeoff' }): ActionResult {

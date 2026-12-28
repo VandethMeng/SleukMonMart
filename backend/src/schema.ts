@@ -256,7 +256,7 @@ const PERMS: Record<string, string[]> = {
     'shift.open',
     'shift.close'
   ],
-  inventory: ['stock.read', 'stock.grn', 'stock.writeoff', 'stock.count', 'label.print'],
+  inventory: ['stock.read', 'label.print'],
   manager: [
     'sale.create',
     'cart.park',
@@ -273,9 +273,6 @@ const PERMS: Record<string, string[]> = {
     'report.z',
     'edc.settle',
     'stock.read',
-    'stock.grn',
-    'stock.writeoff',
-    'stock.count',
     'label.print'
   ],
   admin: []
@@ -304,11 +301,28 @@ function ean13(base12: string): string {
   return base12 + String((10 - (sum % 10)) % 10)
 }
 
+function rolePermissions(): Record<string, string[]> {
+  return {
+    ...PERMS,
+    admin: [...new Set([...PERMS.manager, 'admin.users', 'report.admin', 'stock.grn', 'stock.writeoff', 'stock.count'])]
+  }
+}
+
+function ensurePermissions(db: Sql): void {
+  const roles = rolePermissions()
+  for (const role of Object.keys(roles)) db.prepare('INSERT OR IGNORE INTO roles (id) VALUES (?)').run(role)
+  for (const perm of new Set(Object.values(roles).flat())) db.prepare('INSERT OR IGNORE INTO permissions (perm) VALUES (?)').run(perm)
+  db.prepare('DELETE FROM role_permissions').run()
+  for (const [role, perms] of Object.entries(roles)) {
+    for (const perm of perms) db.prepare('INSERT INTO role_permissions (role_id, perm) VALUES (?, ?)').run(role, perm)
+  }
+}
+
 export function migrate(db: Sql): void {
   db.exec(SCHEMA)
   const row = db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }
-  if (row.n > 0) return
-  seed(db)
+  if (row.n === 0) seed(db)
+  ensurePermissions(db)
 }
 
 function seed(db: Sql): void {
@@ -324,7 +338,7 @@ function seed(db: Sql): void {
   for (const role of ['cashier', 'inventory', 'manager', 'admin']) {
     db.prepare('INSERT INTO roles (id) VALUES (?)').run(role)
   }
-  const adminPerms = [...new Set([...PERMS.manager, 'admin.users'])]
+  const adminPerms = [...new Set([...PERMS.manager, 'admin.users', 'report.admin', 'stock.grn', 'stock.writeoff', 'stock.count'])]
   PERMS.admin = adminPerms
   const allPerms = new Set<string>([...PERMS.cashier, ...PERMS.inventory, ...PERMS.manager, ...adminPerms])
   for (const perm of allPerms) db.prepare('INSERT INTO permissions (perm) VALUES (?)').run(perm)

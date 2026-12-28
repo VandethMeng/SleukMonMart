@@ -187,6 +187,9 @@ app.post('/api/card/resolve', async (req) => {
 })
 
 app.get('/api/report/x', async (req) => authed(req as { token?: string }, () => service.xReport()))
+app.get('/api/admin/stock', async (req) => authed(req as { token?: string }, () => service.adminStock()))
+app.get('/api/admin/sales', async (req) => authed(req as { token?: string }, () => service.adminSales()))
+app.get('/api/admin/imports', async (req) => authed(req as { token?: string }, () => service.adminImports()))
 app.get('/api/orders/recent', async (req) => authed(req as { token?: string }, () => ({ ok: true, orders: service.recentOrders() })))
 app.post('/api/orders/:id/refund', async (req) => {
   const id = (req.params as { id: string }).id
@@ -204,6 +207,22 @@ app.get('/api/stock', async (req) =>
 app.post('/api/stock/receive', async (req) => {
   const body = req.body as { productId: string; qty: string; cost: string; expiry: string; batchCode: string }
   return authed(req as { token?: string }, () => service.receive(body))
+})
+
+app.post('/api/stock/product', async (req) => {
+  const body = req.body as {
+    sku: string
+    nameEn: string
+    nameKm: string
+    category: string
+    price: string
+    barcode: string
+    qty: string
+    cost: string
+    expiry: string
+    batchCode: string
+  }
+  return authed(req as { token?: string }, () => service.createProduct(body))
 })
 
 app.post('/api/stock/writeoff', async (req) => {
