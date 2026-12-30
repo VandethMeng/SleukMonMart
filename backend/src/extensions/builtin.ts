@@ -43,12 +43,12 @@ export const builtinExtension: BackendExtension = {
       capture: (service, input) => service.payCardEdc({ amount: input.amount, idempotencyKey: input.idempotencyKey })
     })
     host.addTender({
-      id: 'khqr',
-      labelEn: 'KHQR',
-      labelKm: 'KHQR',
+      id: 'aba',
+      labelEn: 'ABA',
+      labelKm: 'ABA',
       permission: 'tender.khqr',
       fields: [],
-      capture: (service, input) => service.startKhqr(input.idempotencyKey)
+      capture: (service, input) => service.startAba(input.idempotencyKey)
     })
   }
 }

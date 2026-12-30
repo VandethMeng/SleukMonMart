@@ -6,8 +6,7 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
-      '@sleuk/shared': resolve(__dirname, '../shared/src'),
-      '@extensions': resolve(__dirname, 'extensions')
+      '@sleuk/shared': resolve(__dirname, '../shared/src')
     }
   },
   server: {

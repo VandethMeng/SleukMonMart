@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS store (
   fx_rate TEXT NOT NULL,
   training INTEGER NOT NULL DEFAULT 1
 );
-CREATE TABLE IF NOT EXISTS roles (id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS roles (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS permissions (perm TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS role_permissions (
   role_id TEXT NOT NULL,
@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS users (
   role_id TEXT NOT NULL,
   active INTEGER NOT NULL DEFAULT 1,
   failed_attempts INTEGER NOT NULL DEFAULT 0,
-  locked_until TEXT
+  locked_until TEXT,
+  shift_no INTEGER
 );
 CREATE TABLE IF NOT EXISTS user_store_roles (
   user_id TEXT NOT NULL,
@@ -47,10 +48,14 @@ CREATE TABLE IF NOT EXISTS products (
   unit TEXT NOT NULL DEFAULT 'ea',
   price_currency TEXT NOT NULL,
   list_price TEXT NOT NULL,
+  discount_kind TEXT NOT NULL DEFAULT 'none',
+  discount_value TEXT NOT NULL DEFAULT '0',
+  photo_file TEXT,
   tax_rate TEXT NOT NULL DEFAULT '0',
   min_age INTEGER,
   reorder_point TEXT NOT NULL DEFAULT '0',
-  active INTEGER NOT NULL DEFAULT 1
+  active INTEGER NOT NULL DEFAULT 1,
+  supplier_id TEXT
 );
 CREATE TABLE IF NOT EXISTS product_barcodes (
   barcode TEXT PRIMARY KEY,
@@ -63,8 +68,10 @@ CREATE TABLE IF NOT EXISTS inventory_batches (
   batch_code TEXT,
   expiry_date TEXT,
   unit_cost_usd TEXT NOT NULL,
+  sell_price_usd TEXT,
   received_at TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'active'
+  status TEXT NOT NULL DEFAULT 'active',
+  supplier_id TEXT
 );
 CREATE TABLE IF NOT EXISTS stock_movements (
   id TEXT PRIMARY KEY,
@@ -241,8 +248,19 @@ CREATE TABLE IF NOT EXISTS counters (
   name TEXT PRIMARY KEY,
   value INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS suppliers (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  contact_name TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  address TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS movements_product ON stock_movements (product_id, occurred_at);
 CREATE INDEX IF NOT EXISTS orders_shift ON orders (shift_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS one_open_shift_per_terminal ON shifts (terminal_id) WHERE status = 'open';
 CREATE INDEX IF NOT EXISTS payments_order ON payments (order_id);
 `
 
@@ -256,7 +274,7 @@ const PERMS: Record<string, string[]> = {
     'shift.open',
     'shift.close'
   ],
-  inventory: ['stock.read', 'label.print'],
+  inventory: ['stock.read', 'label.print', 'stock.grn', 'stock.count'],
   manager: [
     'sale.create',
     'cart.park',
@@ -273,12 +291,18 @@ const PERMS: Record<string, string[]> = {
     'report.z',
     'edc.settle',
     'stock.read',
-    'label.print'
+    'label.print',
+    'stock.grn',
+    'stock.writeoff',
+    'stock.count',
+    'product.discount',
+    'promo.manage',
+    'report.admin'
   ],
   admin: []
 }
 
-function hashPin(pin: string): string {
+export function hashPin(pin: string): string {
   const salt = randomBytes(16).toString('hex')
   const hash = scryptSync(pin, salt, 32).toString('hex')
   return `${salt}:${hash}`
@@ -304,25 +328,101 @@ function ean13(base12: string): string {
 function rolePermissions(): Record<string, string[]> {
   return {
     ...PERMS,
-    admin: [...new Set([...PERMS.manager, 'admin.users', 'report.admin', 'stock.grn', 'stock.writeoff', 'stock.count'])]
+    admin: [...new Set([...PERMS.manager, 'admin.users', 'report.admin', 'report.export', 'stock.grn', 'stock.writeoff', 'stock.count'])]
   }
 }
 
+const ROLE_NAMES: Record<string, string> = {
+  cashier: 'Cashier',
+  inventory: 'Inventory',
+  manager: 'Manager',
+  admin: 'Admin'
+}
+
+export const BUILTIN_ROLES = ['cashier', 'inventory', 'manager', 'admin']
+
+export const PERM_OPTIONS: { id: string; labelEn: string; labelKm: string }[] = [
+  { id: 'sale.create', labelEn: 'Sell', labelKm: 'លក់' },
+  { id: 'cart.park', labelEn: 'Park sale', labelKm: 'ផ្អាកការលក់' },
+  { id: 'cart.recall_any', labelEn: 'Recall any sale', labelKm: 'ហៅការលក់ណាមួយ' },
+  { id: 'tender.cash', labelEn: 'Cash pay', labelKm: 'បង់សាច់ប្រាក់' },
+  { id: 'tender.card_manual', labelEn: 'Card slip', labelKm: 'ប័ណ្ណកាត' },
+  { id: 'tender.card_edc', labelEn: 'Card terminal', labelKm: 'ម៉ាស៊ីនកាត' },
+  { id: 'tender.khqr', labelEn: 'ABA pay', labelKm: 'បង់ ABA' },
+  { id: 'tender.khqr_assert', labelEn: 'Confirm ABA', labelKm: 'បញ្ជាក់ ABA' },
+  { id: 'shift.open', labelEn: 'Open shift', labelKm: 'បើកវេន' },
+  { id: 'shift.close', labelEn: 'Close shift', labelKm: 'បិទវេន' },
+  { id: 'shift.view_variance', labelEn: 'See cash variance', labelKm: 'មើលលម្អៀងសាច់ប្រាក់' },
+  { id: 'refund.create', labelEn: 'Refund', labelKm: 'សងប្រាក់' },
+  { id: 'report.z', labelEn: 'X report', labelKm: 'របាយការណ៍វេន' },
+  { id: 'edc.settle', labelEn: 'Settle card', labelKm: 'បិទកាត' },
+  { id: 'stock.read', labelEn: 'See stock', labelKm: 'មើលស្តុក' },
+  { id: 'label.print', labelEn: 'Print label', labelKm: 'បោះពុម្ពស្លាក' },
+  { id: 'stock.grn', labelEn: 'Add stock', labelKm: 'បន្ថែមស្តុក' },
+  { id: 'stock.writeoff', labelEn: 'Write off', labelKm: 'កាត់ស្តុក' },
+  { id: 'stock.count', labelEn: 'Count stock', labelKm: 'រាប់ស្តុក' },
+  { id: 'product.discount', labelEn: 'Item discount', labelKm: 'បញ្ចុះទំនិញ' },
+  { id: 'promo.manage', labelEn: 'Promotions', labelKm: 'ប្រូម៉ូសិន' },
+  { id: 'report.admin', labelEn: 'Reports', labelKm: 'របាយការណ៍' },
+  { id: 'report.export', labelEn: 'Export', labelKm: 'នាំចេញ' }
+]
+
 function ensurePermissions(db: Sql): void {
   const roles = rolePermissions()
-  for (const role of Object.keys(roles)) db.prepare('INSERT OR IGNORE INTO roles (id) VALUES (?)').run(role)
-  for (const perm of new Set(Object.values(roles).flat())) db.prepare('INSERT OR IGNORE INTO permissions (perm) VALUES (?)').run(perm)
-  db.prepare('DELETE FROM role_permissions').run()
+  for (const role of Object.keys(roles)) {
+    db.prepare('INSERT OR IGNORE INTO roles (id, name) VALUES (?, ?)').run(role, ROLE_NAMES[role] || role)
+    db.prepare(`UPDATE roles SET name = ? WHERE id = ? AND (name IS NULL OR name = '')`).run(ROLE_NAMES[role] || role, role)
+  }
+  for (const perm of new Set([...Object.values(roles).flat(), ...PERM_OPTIONS.map((row) => row.id), 'admin.users'])) {
+    db.prepare('INSERT OR IGNORE INTO permissions (perm) VALUES (?)').run(perm)
+  }
   for (const [role, perms] of Object.entries(roles)) {
+    db.prepare('DELETE FROM role_permissions WHERE role_id = ?').run(role)
     for (const perm of perms) db.prepare('INSERT INTO role_permissions (role_id, perm) VALUES (?, ?)').run(role, perm)
   }
 }
 
 export function migrate(db: Sql): void {
   db.exec(SCHEMA)
+  const cols = db.prepare('PRAGMA table_info(inventory_batches)').all() as { name: string }[]
+  if (!cols.some((col) => col.name === 'sell_price_usd')) {
+    db.exec('ALTER TABLE inventory_batches ADD COLUMN sell_price_usd TEXT')
+  }
+  if (!cols.some((col) => col.name === 'supplier_id')) {
+    db.exec('ALTER TABLE inventory_batches ADD COLUMN supplier_id TEXT')
+  }
+  const productCols = db.prepare('PRAGMA table_info(products)').all() as { name: string }[]
+  if (!productCols.some((col) => col.name === 'supplier_id')) {
+    db.exec('ALTER TABLE products ADD COLUMN supplier_id TEXT')
+  }
+  if (!productCols.some((col) => col.name === 'discount_kind')) {
+    db.exec(`ALTER TABLE products ADD COLUMN discount_kind TEXT NOT NULL DEFAULT 'none'`)
+  }
+  if (!productCols.some((col) => col.name === 'discount_value')) {
+    db.exec(`ALTER TABLE products ADD COLUMN discount_value TEXT NOT NULL DEFAULT '0'`)
+  }
+  if (!productCols.some((col) => col.name === 'photo_file')) {
+    db.exec('ALTER TABLE products ADD COLUMN photo_file TEXT')
+  }
+  const userCols = db.prepare('PRAGMA table_info(users)').all() as { name: string }[]
+  if (!userCols.some((col) => col.name === 'shift_no')) {
+    db.exec('ALTER TABLE users ADD COLUMN shift_no INTEGER')
+  }
+  const roleCols = db.prepare('PRAGMA table_info(roles)').all() as { name: string }[]
+  if (!roleCols.some((col) => col.name === 'name')) {
+    db.exec(`ALTER TABLE roles ADD COLUMN name TEXT NOT NULL DEFAULT ''`)
+  }
+  db.exec(
+    `UPDATE inventory_batches SET sell_price_usd = (
+       SELECT list_price FROM products WHERE products.id = inventory_batches.product_id
+     ) WHERE sell_price_usd IS NULL OR sell_price_usd = ''`
+  )
   const row = db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }
   if (row.n === 0) seed(db)
   ensurePermissions(db)
+  ensureShiftCashiers(db)
+  ensureSuppliers(db)
+  ensurePromotions(db)
 }
 
 function seed(db: Sql): void {
@@ -336,9 +436,9 @@ function seed(db: Sql): void {
   db.prepare('INSERT INTO terminals (id, code, name) VALUES (?, ?, ?)').run(TERMINAL_ID, 'T1', 'Front counter')
   db.prepare('INSERT INTO counters (name, value) VALUES (?, ?)').run('ticket', 1000)
   for (const role of ['cashier', 'inventory', 'manager', 'admin']) {
-    db.prepare('INSERT INTO roles (id) VALUES (?)').run(role)
+    db.prepare('INSERT INTO roles (id, name) VALUES (?, ?)').run(role, ROLE_NAMES[role])
   }
-  const adminPerms = [...new Set([...PERMS.manager, 'admin.users', 'report.admin', 'stock.grn', 'stock.writeoff', 'stock.count'])]
+  const adminPerms = [...new Set([...PERMS.manager, 'admin.users', 'report.admin', 'report.export', 'stock.grn', 'stock.writeoff', 'stock.count'])]
   PERMS.admin = adminPerms
   const allPerms = new Set<string>([...PERMS.cashier, ...PERMS.inventory, ...PERMS.manager, ...adminPerms])
   for (const perm of allPerms) db.prepare('INSERT INTO permissions (perm) VALUES (?)').run(perm)
@@ -346,13 +446,15 @@ function seed(db: Sql): void {
     for (const perm of perms) db.prepare('INSERT INTO role_permissions (role_id, perm) VALUES (?, ?)').run(role, perm)
   }
   const people = [
-    ['33333333-3333-4333-8333-333333333331', 'Dara', '1234', 'cashier'],
-    ['33333333-3333-4333-8333-333333333332', 'Sokha', '2468', 'manager'],
-    ['33333333-3333-4333-8333-333333333333', 'Vanna', '1357', 'inventory'],
-    ['33333333-3333-4333-8333-333333333334', 'Pisey', '3579', 'admin']
+    ['33333333-3333-4333-8333-333333333331', 'Dara', '1234', 'cashier', 1],
+    ['33333333-3333-4333-8333-333333333335', 'Srey', '5678', 'cashier', 2],
+    ['33333333-3333-4333-8333-333333333336', 'Rith', '7890', 'cashier', 3],
+    ['33333333-3333-4333-8333-333333333332', 'Sokha', '2468', 'manager', null],
+    ['33333333-3333-4333-8333-333333333333', 'Vanna', '1357', 'inventory', null],
+    ['33333333-3333-4333-8333-333333333334', 'Pisey', '3579', 'admin', null]
   ]
-  for (const [id, name, pin, role] of people) {
-    db.prepare('INSERT INTO users (id, display_name, pin_hash, role_id) VALUES (?, ?, ?, ?)').run(id, name, hashPin(pin), role)
+  for (const [id, name, pin, role, shiftNo] of people) {
+    db.prepare('INSERT INTO users (id, display_name, pin_hash, role_id, shift_no) VALUES (?, ?, ?, ?, ?)').run(id, name, hashPin(String(pin)), String(role), shiftNo == null ? null : Number(shiftNo))
     db.prepare('INSERT INTO user_store_roles (user_id, role_id) VALUES (?, ?)').run(id, role)
   }
   const products: [string, string, string, string, string, string, string, number | null, string][] = [
@@ -378,8 +480,8 @@ function seed(db: Sql): void {
     insertB.run(code, p[0], 'ean13')
   })
   const batch = db.prepare(
-    `INSERT INTO inventory_batches (id, product_id, batch_code, expiry_date, unit_cost_usd, received_at)
-     VALUES (?, ?, ?, ?, ?, ?)`
+    `INSERT INTO inventory_batches (id, product_id, batch_code, expiry_date, unit_cost_usd, sell_price_usd, received_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
   )
   const move = db.prepare(
     `INSERT INTO stock_movements (id, product_id, batch_id, movement_type, qty, unit_cost_usd, ref_type, idempotency_key, occurred_at, created_by)
@@ -400,15 +502,63 @@ function seed(db: Sql): void {
   ]
   for (const [pid, qty, cost, exp, code] of stocks) {
     const id = `batch-${pid}`
-    batch.run(id, pid, code, exp, cost, now)
+    const price = products.find((p) => p[0] === pid)?.[5] || '0'
+    batch.run(id, pid, code, exp, cost, price, now)
     move.run(`mv-${pid}`, pid, id, qty, cost, `seed-${pid}`, now, people[0][0])
   }
-  batch.run('batch-beer-a', 'p-beer', 'BEER-SOON', soon, '0.4000', now)
-  batch.run('batch-beer-b', 'p-beer', 'BEER-LATER', later, '0.4500', now)
+  const beerPrice = products.find((p) => p[0] === 'p-beer')?.[5] || '0'
+  batch.run('batch-beer-a', 'p-beer', 'BEER-SOON', soon, '0.4000', beerPrice, now)
+  batch.run('batch-beer-b', 'p-beer', 'BEER-LATER', later, '0.4500', beerPrice, now)
   move.run('mv-beer-a', 'p-beer', 'batch-beer-a', '4.000', '0.4000', 'seed-beer-a', now, people[0][0])
   move.run('mv-beer-b', 'p-beer', 'batch-beer-b', '20.000', '0.4500', 'seed-beer-b', now, people[0][0])
   db.prepare(
     `INSERT INTO promotions (id, name_en, name_km, sku, buy_qty, save_usd) VALUES (?, ?, ?, ?, ?, ?)`
   ).run('promo-water', '2 waters save $0.10', 'ទឹក ២ បញ្ចុះ $0.10', 'WTR-500', '2', '0.1000')
-  void now
+}
+
+function ensureShiftCashiers(db: Sql): void {
+  db.prepare(`UPDATE users SET shift_no = 1 WHERE id = '33333333-3333-4333-8333-333333333331' AND (shift_no IS NULL OR shift_no = 0)`).run()
+  const extras: [string, string, string, number][] = [
+    ['33333333-3333-4333-8333-333333333335', 'Srey', '5678', 2],
+    ['33333333-3333-4333-8333-333333333336', 'Rith', '7890', 3]
+  ]
+  for (const [id, name, pin, shiftNo] of extras) {
+    const existing = db.prepare('SELECT id FROM users WHERE id = ?').get(id) as { id: string } | undefined
+    if (!existing) {
+      db.prepare('INSERT INTO users (id, display_name, pin_hash, role_id, shift_no) VALUES (?, ?, ?, ?, ?)').run(id, name, hashPin(pin), 'cashier', shiftNo)
+    } else {
+      db.prepare('UPDATE users SET display_name = ?, role_id = ?, shift_no = ?, active = 1 WHERE id = ?').run(name, 'cashier', shiftNo, id)
+    }
+    db.prepare('INSERT OR IGNORE INTO user_store_roles (user_id, role_id) VALUES (?, ?)').run(id, 'cashier')
+  }
+}
+
+function ensurePromotions(db: Sql): void {
+  db.prepare(
+    `INSERT OR IGNORE INTO promotions (id, name_en, name_km, sku, buy_qty, save_usd, active) VALUES (?, ?, ?, ?, ?, ?, 1)`
+  ).run('promo-cola', '2 colas save $0.05', 'កូកា ២ បញ្ចុះ $0.05', 'COLA-330', '2', '0.0500')
+}
+
+function ensureSuppliers(db: Sql): void {
+  const row = db.prepare('SELECT COUNT(*) AS n FROM suppliers').get() as { n: number }
+  if (row.n === 0) {
+    const at = new Date().toISOString()
+    const insert = db.prepare(
+      `INSERT INTO suppliers (id, name, contact_name, phone, email, address, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    insert.run('sup-pp-wholesale', 'Phnom Penh Wholesale', 'Sok Dara', '012 345 678', 'wholesale@example.com', 'Phnom Penh', 'Drinks and grocery', at)
+    insert.run('sup-fresh-farm', 'Fresh Farm Supply', 'Chantha Lim', '098 765 432', 'fresh@example.com', 'Kandal', 'Bread, eggs, and fresh goods', at)
+  }
+  const wholesale = db.prepare(`SELECT id FROM suppliers WHERE id = 'sup-pp-wholesale'`).get() as { id: string } | undefined
+  const farm = db.prepare(`SELECT id FROM suppliers WHERE id = 'sup-fresh-farm'`).get() as { id: string } | undefined
+  if (wholesale) {
+    db.prepare(`UPDATE products SET supplier_id = 'sup-pp-wholesale' WHERE supplier_id IS NULL OR supplier_id = ''`).run()
+  }
+  if (farm) {
+    db.prepare(`UPDATE products SET supplier_id = 'sup-fresh-farm' WHERE id IN ('p-bread', 'p-egg') AND (supplier_id IS NULL OR supplier_id = '' OR supplier_id = 'sup-pp-wholesale')`).run()
+  }
+  db.prepare(
+    `UPDATE inventory_batches SET supplier_id = (SELECT supplier_id FROM products WHERE products.id = inventory_batches.product_id)
+     WHERE supplier_id IS NULL OR supplier_id = ''`
+  ).run()
 }

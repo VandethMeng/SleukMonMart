@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
-import QRCode from 'qrcode'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { createCanvas, loadImage } from '@napi-rs/canvas'
 import Decimal from 'decimal.js'
 import type { Sql } from './sqlite.ts'
 import { tx } from './sqlite.ts'
-import { STORE_ID, TERMINAL_ID, verifyPin } from './schema.ts'
+import { BUILTIN_ROLES, PERM_OPTIONS, STORE_ID, TERMINAL_ID, hashPin, verifyPin } from './schema.ts'
 import type { Hardware } from './hardware.ts'
 import {
   appliedRemaining,
@@ -18,7 +20,6 @@ import {
   taxInclusive
 } from '@sleuk/shared/money.ts'
 import { CUT_PARTIAL, DRAWER_PIN2, ESC_INIT, concatBytes, packMono, receiptBytes } from '@sleuk/shared/escpos.ts'
-import { buildKhqr } from '@sleuk/shared/khqr.ts'
 import type {
   ActionResult,
   CdpSnapshot,
@@ -34,8 +35,16 @@ import type {
   XReport,
   AdminStockRow,
   AdminSalesReport,
-  AdminImportReport
+  AdminImportReport,
+  AdminShiftReport,
+  StockChangeRow,
+  SupplierRow,
+  PromotionRow,
+  StaffAdminData,
+  StaffUserRow,
+  RoleRow
 } from '@sleuk/shared/types.ts'
+import type { ExportTable } from './export.ts'
 
 type Row = Record<string, any>
 
@@ -65,10 +74,12 @@ export class PosService {
   private pinLockedUntil = 0
   private hold: Hold | null = null
   private khqr: { paymentId: string; svg: string; expiresAt: string; amount: string } | null = null
+  private abaWait: { amount: string; orderId: string } | null = null
   private card: CdpSnapshot['card'] | null = null
   private hwState: HardwareStatus
   rasterize: ((doc: ReceiptDoc) => Promise<{ width: number; height: number; rgbaBase64: string } | null>) | null = null
-  promotionPlugins: { id: string; apply: (lines: { sku: string; qty: string; extendedUsd: string }[]) => { discountUsd: string; noteEn: string; noteKm: string } | null }[] = []
+  photoDir = ''
+  promotionPlugins: { id: string; noteEn?: string; noteKm?: string; apply: (lines: { sku: string; qty: string; extendedUsd: string }[]) => { discountUsd: string; noteEn: string; noteKm: string } | null }[] = []
 
   constructor(
     private db: Sql,
@@ -86,9 +97,8 @@ export class PosService {
 
   tick(): boolean {
     let changed = false
-    if (this.khqr && Date.parse(this.khqr.expiresAt) <= Date.now()) {
-      this.db.prepare(`UPDATE payments SET status = 'expired' WHERE id = ? AND status = 'pending'`).run(this.khqr.paymentId)
-      this.khqr = null
+    if (this.abaWait && !this.liveOrder()) {
+      this.abaWait = null
       changed = true
     }
     if (this.hold && Date.now() >= this.hold.until) {
@@ -113,12 +123,18 @@ export class PosService {
   }
 
   snapshot(): Snapshot {
+    this.refreshSessionUser()
+    this.syncSessionShift()
     const store = this.db.prepare('SELECT * FROM store WHERE id = ?').get(STORE_ID) as Row
     const shift = this.session?.shiftId
       ? (this.db.prepare(
-          `SELECT s.*, u.display_name AS cashier_name FROM shifts s JOIN users u ON u.id = s.cashier_id WHERE s.id = ?`
+          `SELECT s.*, u.display_name AS cashier_name, u.shift_no AS shift_no FROM shifts s JOIN users u ON u.id = s.cashier_id WHERE s.id = ? AND s.status = 'open'`
         ).get(this.session.shiftId) as Row)
       : null
+    const openShift = this.openShiftRow()
+    const userRow = this.session
+      ? (this.db.prepare('SELECT shift_no FROM users WHERE id = ?').get(this.session.userId) as { shift_no: number | null } | undefined)
+      : undefined
     const pending = this.db.prepare('SELECT COUNT(*) AS n FROM sync_outbox WHERE sent_at IS NULL').get() as { n: number }
     return {
       seq: this.seq,
@@ -128,29 +144,36 @@ export class PosService {
       storeNameKm: store.name_km,
       fxRate: store.fx_rate,
       user: this.session
-        ? { id: this.session.userId, name: this.session.name, role: this.session.role, perms: this.session.perms }
+        ? { id: this.session.userId, name: this.session.name, role: this.session.role, perms: this.session.perms, shiftNo: userRow?.shift_no ?? null }
         : null,
       shift: shift
         ? {
             id: shift.id,
             openedAt: shift.opened_at,
+            cashierId: shift.cashier_id,
             cashierName: shift.cashier_name,
+            shiftNo: shift.shift_no ?? null,
             openingFloatUsd: shift.opening_float_usd,
-            openingFloatKhr: shift.opening_float_khr
+            openingFloatKhr: shift.opening_float_khr,
+            mustClose: Boolean(this.session && shift.cashier_id === this.session.userId)
           }
+        : null,
+      blockedShift: openShift && this.session && !this.session.shiftId
+        ? { cashierName: openShift.cashier_name, shiftNo: openShift.shift_no ?? null }
         : null,
       order: this.session?.orderId ? this.orderView(this.session.orderId) : null,
       parked: this.parked(),
       syncPending: pending.n,
       hardware: this.hwState,
       lowStock: this.lowStock(),
-      recovery: this.recovery()
+      recovery: this.recovery(),
+      abaWait: this.abaWait ? { amountUsd: this.abaWait.amount } : null
     }
   }
 
   cdp(): CdpSnapshot {
     const store = this.db.prepare('SELECT * FROM store WHERE id = ?').get(STORE_ID) as Row
-    const order = this.session?.orderId ? this.orderView(this.session.orderId) : null
+    const order = this.liveOrder()
     const base: CdpSnapshot = {
       seq: ++this.cdpSeq,
       terminalId: TERMINAL_ID,
@@ -171,16 +194,17 @@ export class PosService {
         order && Number(order.discountUsd) > 0 && order.promoNoteEn
           ? { en: order.promoNoteEn, km: order.promoNoteKm || order.promoNoteEn }
           : null,
-      promo: { en: 'Welcome', km: 'សូមស្វាគមន៍' }
+      promo: { en: 'Welcome', km: 'សូមស្វាគមន៍' },
+      promos: this.runningPromos()
     }
     if (this.hold?.state === 'thanks') return { ...base, state: 'thanks', thanks: this.hold.thanks }
     if (this.hold?.state === 'cash') return { ...base, state: 'cash', cash: this.hold.cash }
     if (this.hold?.state === 'card') return { ...base, state: 'card', card: this.hold.card }
-    if (this.khqr) {
+    if (this.abaWait) {
       return {
         ...base,
-        state: 'khqr',
-        khqr: { svg: this.khqr.svg, expiresAt: this.khqr.expiresAt, amount: this.khqr.amount, currency: 'USD' }
+        state: 'aba',
+        aba: { amount: this.abaWait.amount }
       }
     }
     if (this.card) return { ...base, state: 'card', card: this.card }
@@ -189,6 +213,7 @@ export class PosService {
   }
 
   login(pin: string): ActionResult {
+    this.refreshSessionUser()
     if (Date.now() < this.pinLockedUntil) return { ok: false, error: 'Till locked for 60 seconds', code: 'PIN' }
     const users = this.db.prepare('SELECT * FROM users WHERE active = 1').all() as Row[]
     for (const user of users) {
@@ -199,14 +224,12 @@ export class PosService {
           `SELECT rp.perm FROM user_store_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = ?`
         ).all(user.id) as { perm: string }[]
       ).map((p) => p.perm)
-      const shift = this.db
-        .prepare(`SELECT id FROM shifts WHERE terminal_id = ? AND status = 'open'`)
-        .get(TERMINAL_ID) as { id: string } | undefined
-      this.session = { userId: user.id, name: user.display_name, role: user.role_id, perms, shiftId: shift?.id ?? null, orderId: null }
-      if (shift) {
+      this.session = { userId: user.id, name: user.display_name, role: user.role_id, perms, shiftId: null, orderId: null }
+      this.syncSessionShift()
+      if (this.session.shiftId) {
         const open = this.db
           .prepare(`SELECT id FROM orders WHERE shift_id = ? AND status IN ('open','tendering') ORDER BY created_at DESC LIMIT 1`)
-          .get(shift.id) as { id: string } | undefined
+          .get(this.session.shiftId) as { id: string } | undefined
         this.session.orderId = open?.id ?? null
       }
       this.pinFails = 0
@@ -228,8 +251,14 @@ export class PosService {
   }
 
   logout(): ActionResult {
+    this.syncSessionShift()
+    const open = this.openShiftRow()
+    if (this.session && open && open.cashier_id === this.session.userId) {
+      return { ok: false, error: 'Close your shift first', snapshot: this.snapshot() }
+    }
     this.session = null
     this.khqr = null
+    this.abaWait = null
     this.card = null
     this.bump()
     return { ok: true, snapshot: this.snapshot() }
@@ -238,7 +267,12 @@ export class PosService {
   openShift(usd: string, khr: string): ActionResult {
     const s = this.need('shift.open')
     if (!s.ok) return s
+    this.syncSessionShift()
     if (this.session!.shiftId) return { ok: false, error: 'Shift already open', snapshot: this.snapshot() }
+    const already = this.openShiftRow()
+    if (already) {
+      return { ok: false, error: `${already.cashier_name} must close the shift first`, snapshot: this.snapshot() }
+    }
     const id = randomUUID()
     const fx = (this.db.prepare('SELECT fx_rate FROM store WHERE id = ?').get(STORE_ID) as Row).fx_rate
     this.db
@@ -258,10 +292,21 @@ export class PosService {
     if (!gate.ok) return gate
     const shift = this.session?.shiftId
     if (!shift) return { ok: false, error: 'No open shift' }
+    const owner = this.db.prepare('SELECT cashier_id FROM shifts WHERE id = ?').get(shift) as { cashier_id: string } | undefined
+    if (owner && owner.cashier_id !== this.session!.userId && !this.canCoverShift()) {
+      return { ok: false, error: 'Only the shift user can close this balance', snapshot: this.snapshot() }
+    }
     const openSale = this.db
       .prepare(`SELECT COUNT(*) AS n FROM orders WHERE shift_id = ? AND status IN ('open','tendering')`)
       .get(shift) as { n: number }
     if (openSale.n > 0) return { ok: false, error: 'Park or finish the open sale first', snapshot: this.snapshot() }
+    const parked = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM orders o JOIN shifts s ON s.id = o.shift_id
+         WHERE s.terminal_id = ? AND o.status = 'parked'`
+      )
+      .get(TERMINAL_ID) as { n: number }
+    if (parked.n > 0) return { ok: false, error: 'Recall or finish parked sales first', snapshot: this.snapshot() }
     const unknown = this.db
       .prepare(
         `SELECT COUNT(*) AS n FROM payments p JOIN orders o ON o.id = p.order_id
@@ -283,15 +328,17 @@ export class PosService {
     this.session!.shiftId = null
     this.session!.orderId = null
     this.bump()
+    const reveal = this.session!.perms.includes('shift.view_variance')
     return {
       ok: true,
       snapshot: this.snapshot(),
-      toast: `Variance ${formatUsd(varianceUsd)} / ${formatKhr(varianceKhr)}`,
-      data: { expectedUsd: expected.usd, expectedKhr: expected.khr, varianceUsd, varianceKhr }
+      toast: reveal ? `Variance ${formatUsd(varianceUsd)} / ${formatKhr(varianceKhr)}` : 'Shift closed',
+      data: reveal ? { expectedUsd: expected.usd, expectedKhr: expected.khr, varianceUsd, varianceKhr } : undefined
     }
   }
 
   listProducts(): ProductView[] {
+    if (!this.session?.perms.includes('sale.create') && !this.session?.perms.includes('stock.read')) return []
     return (this.db.prepare(
       `SELECT p.*, b.barcode,
         (SELECT COALESCE(SUM(CAST(qty AS REAL)), 0) FROM stock_movements m WHERE m.product_id = p.id) AS on_hand
@@ -348,12 +395,15 @@ export class PosService {
         snapshot: this.snapshot()
       }
     }
+    this.abaWait = null
     const order = this.ensureOrder()
     const existing = this.db
       .prepare(`SELECT * FROM order_lines WHERE order_id = ? AND product_id = ?`)
       .get(order.id, product.id) as Row | undefined
+    const nextQty = existing ? dec(existing.qty).plus(qty) : qty
+    const stockGate = this.assertCanSell(product.id, product.name_en, nextQty, order.id)
+    if (!stockGate.ok) return stockGate
     if (existing) {
-      const nextQty = dec(existing.qty).plus(qty)
       this.writeLine(existing.id, product, nextQty, existing.age_verified === 1 || ageOk)
     } else {
       const lineNo = (this.db.prepare('SELECT COALESCE(MAX(line_no), 0) AS n FROM order_lines WHERE order_id = ?').get(order.id) as { n: number }).n + 1
@@ -381,11 +431,14 @@ export class PosService {
     if (!gate.ok) return gate
     const line = this.db.prepare('SELECT * FROM order_lines WHERE id = ?').get(lineId) as Row | undefined
     if (!line || line.order_id !== this.session?.orderId) return { ok: false, error: 'Line not on this sale' }
+    this.abaWait = null
     const qty = dec(qtyRaw)
     if (qty.lte(0)) {
       this.db.prepare('DELETE FROM order_lines WHERE id = ?').run(lineId)
     } else {
       const product = this.db.prepare('SELECT * FROM products WHERE id = ?').get(line.product_id) as Row
+      const stockGate = this.assertCanSell(line.product_id, product.name_en, qty, line.order_id)
+      if (!stockGate.ok) return stockGate
       this.writeLine(lineId, product, qty, line.age_verified === 1)
     }
     this.recompute(line.order_id)
@@ -393,24 +446,25 @@ export class PosService {
     return { ok: true, snapshot: this.snapshot() }
   }
 
-  voidLine(lineId: string): ActionResult {
-    return this.setQty(lineId, '0')
-  }
-
   park(label: string): ActionResult {
+    this.syncSessionShift()
     const gate = this.need('cart.park')
     if (!gate.ok) return gate
     const orderId = this.session?.orderId
     if (!orderId) return { ok: false, error: 'Nothing to park' }
+    const lines = this.db.prepare('SELECT COUNT(*) AS n FROM order_lines WHERE order_id = ?').get(orderId) as { n: number }
+    if (!lines.n) return { ok: false, error: 'Nothing to park' }
     const paid = this.approvedApplied(orderId)
     if (dec(paid).gt(0)) return { ok: false, error: 'Tender already started', snapshot: this.snapshot() }
     this.db.prepare(`UPDATE orders SET status = 'parked', park_label = ? WHERE id = ?`).run(label.trim() || 'Held', orderId)
     this.session!.orderId = null
+    this.abaWait = null
     this.bump()
     return { ok: true, snapshot: this.snapshot(), toast: 'Sale parked' }
   }
 
   recall(orderId: string): ActionResult {
+    this.syncSessionShift()
     const gate = this.needSale()
     if (!gate.ok) return gate
     if (this.session?.orderId) {
@@ -420,7 +474,7 @@ export class PosService {
     }
     const order = this.db.prepare(`SELECT * FROM orders WHERE id = ? AND status = 'parked'`).get(orderId) as Row | undefined
     if (!order) return { ok: false, error: 'Parked sale not found' }
-    this.db.prepare(`UPDATE orders SET status = 'open' WHERE id = ?`).run(orderId)
+    this.db.prepare(`UPDATE orders SET status = 'open', shift_id = ? WHERE id = ?`).run(this.session!.shiftId, orderId)
     this.session!.orderId = orderId
     this.bump()
     return { ok: true, snapshot: this.snapshot(), toast: 'Sale recalled' }
@@ -435,12 +489,15 @@ export class PosService {
     this.db.prepare('DELETE FROM order_lines WHERE order_id = ?').run(orderId)
     this.db.prepare(`UPDATE orders SET status = 'voided' WHERE id = ?`).run(orderId)
     this.session!.orderId = null
+    this.abaWait = null
     this.audit('order.void', 'order', orderId, {})
     this.bump()
     return { ok: true, snapshot: this.snapshot(), toast: 'Sale cleared' }
   }
 
   quote(amount: string, currency: Currency): ActionResult<ReturnType<typeof quoteCash>> {
+    const gate = this.need('sale.create')
+    if (!gate.ok) return gate
     const order = this.currentOrder()
     if (!order) return { ok: false, error: 'No sale' }
     const due = this.dueUsd(order.id, order.grand_usd)
@@ -451,6 +508,7 @@ export class PosService {
   payCash(amount: string, currency: Currency, idempotencyKey: string): ActionResult {
     const gate = this.need('tender.cash')
     if (!gate.ok) return gate
+    this.abaWait = null
     return this.withOrder((order) => {
       const existing = this.paymentByKey(idempotencyKey)
       if (existing) return { ok: true, snapshot: this.snapshot(), toast: 'Payment already recorded' }
@@ -501,10 +559,10 @@ export class PosService {
           }
         }
         this.session!.orderId = null
-        void this.afterSale(order.id, true)
+        void this.kickDrawer(order.id)
       }
       this.bump()
-      return { ok: true, snapshot: this.snapshot(), toast: q.completes ? 'Paid' : 'Partial cash recorded' }
+      return q.completes ? this.askPrint(order.id, 'Paid') : { ok: true, snapshot: this.snapshot(), toast: 'Partial cash recorded' }
     })
   }
 
@@ -549,10 +607,9 @@ export class PosService {
       if (completes) {
         this.session!.orderId = null
         this.holdThanks(formatUsd('0'))
-        void this.afterSale(order.id, false)
       }
       this.bump()
-      return { ok: true, snapshot: this.snapshot(), toast: 'Card recorded' }
+      return completes ? this.askPrint(order.id, 'Card recorded') : { ok: true, snapshot: this.snapshot(), toast: 'Card recorded' }
     })
   }
 
@@ -601,6 +658,7 @@ export class PosService {
     this.applyEdc(paymentId, input.idempotencyKey, order.id, amount, res)
     this.card = null
     this.bump()
+    if (res.status === 'approved' && this.orderCompleted(order.id)) return this.askPrint(order.id, res.responseText)
     return {
       ok: res.status === 'approved',
       error: res.status === 'approved' ? '' : res.responseText,
@@ -628,6 +686,7 @@ export class PosService {
     const order = this.db.prepare('SELECT * FROM orders WHERE id = ?').get(payment.order_id) as Row
     this.applyEdc(payment.id, txn.idempotency_key, order.id, dec(payment.amount_applied_usd), res)
     this.bump()
+    if (res.status === 'approved' && this.orderCompleted(order.id)) return this.askPrint(order.id, res.responseText)
     return { ok: res.status === 'approved', error: res.responseText, snapshot: this.snapshot(), toast: res.responseText, code: res.status } as ActionResult
   }
 
@@ -650,65 +709,57 @@ export class PosService {
     if (this.session && this.session.orderId === order.id && this.settled(order.id, order.grand_usd)) this.session.orderId = null
     this.audit('tender.resolve', 'payment', payment.id, { rrn: input.rrn })
     this.bump()
-    return { ok: true, snapshot: this.snapshot(), toast: 'Card resolved from slip' }
+    return this.orderCompleted(order.id) ? this.askPrint(order.id, 'Card resolved from slip') : { ok: true, snapshot: this.snapshot(), toast: 'Card resolved from slip' }
   }
 
-  async startKhqr(idempotencyKey: string): Promise<ActionResult> {
-    const gate = this.need('tender.khqr')
+  startAba(_idempotencyKey: string): ActionResult {
+    const gate = this.needSale()
     if (!gate.ok) return gate
+    const perm = this.need('tender.khqr')
+    if (!perm.ok) return perm
     const order = this.currentOrder()
     if (!order) return { ok: false, error: 'No sale' }
-    if (this.khqr) return { ok: false, error: 'QR already on the customer screen', snapshot: this.snapshot() }
     const due = this.dueUsd(order.id, order.grand_usd)
     if (dec(due).lte(0)) return { ok: false, error: 'Nothing due' }
-    const built = buildKhqr({
-      merchantName: 'Sleuk Mon Mart',
-      merchantCity: 'Phnom Penh',
-      amount: dec(due).toFixed(2),
-      currency: 'USD',
-      billNumber: idempotencyKey.replace(/-/g, '').slice(0, 20)
-    })
-    const svg = await QRCode.toString(built.payload, { type: 'svg', margin: 1, width: 280 })
-    const paymentId = randomUUID()
-    const expires = new Date(Date.now() + 120_000).toISOString()
-    this.db
-      .prepare(
-        `INSERT INTO payments (id, order_id, method, direction, status, tender_currency, amount_tendered, amount_applied_usd,
-         change_amount, rounding_variance_khr, fx_rate, idempotency_key, khqr_md5, khqr_payload, khqr_expires_at, created_at)
-         VALUES (?, ?, 'khqr', 'in', 'pending', 'USD', ?, ?, '0', '0', ?, ?, ?, ?, ?, ?)`
-      )
-      .run(paymentId, order.id, fixed(dec(due), 4), fixed(dec(due), 4), order.fx_rate, idempotencyKey, built.md5, built.payload, expires, new Date().toISOString())
-    this.khqr = { paymentId, svg, expiresAt: expires, amount: dec(due).toFixed(2) }
+    this.abaWait = { amount: dec(due).toFixed(2), orderId: order.id }
     this.bump()
-    return { ok: true, snapshot: this.snapshot(), toast: 'QR on customer display' }
+    return { ok: true, snapshot: this.snapshot(), toast: 'Ask the customer to scan the ABA KHQR stand' }
   }
 
   cancelKhqr(): ActionResult {
-    if (!this.khqr) return { ok: true, snapshot: this.snapshot() }
-    this.db.prepare(`UPDATE payments SET status = 'expired' WHERE id = ? AND status = 'pending'`).run(this.khqr.paymentId)
+    const gate = this.need('tender.khqr')
+    if (!gate.ok) return gate
+    this.abaWait = null
     this.khqr = null
     this.bump()
-    return { ok: true, snapshot: this.snapshot(), toast: 'QR cancelled' }
+    return { ok: true, snapshot: this.snapshot(), toast: 'ABA payment cancelled' }
   }
 
   assertKhqr(): ActionResult {
-    const gate = this.need('tender.khqr_assert')
+    const gate = this.need('tender.khqr')
     if (!gate.ok) return gate
-    if (!this.khqr) return { ok: false, error: 'No QR in progress' }
-    const payment = this.db.prepare('SELECT * FROM payments WHERE id = ?').get(this.khqr.paymentId) as Row
-    const order = this.db.prepare('SELECT * FROM orders WHERE id = ?').get(payment.order_id) as Row
+    if (!this.abaWait) return { ok: false, error: 'No ABA payment in progress' }
+    const order = this.db.prepare('SELECT * FROM orders WHERE id = ?').get(this.abaWait.orderId) as Row | undefined
+    if (!order) return { ok: false, error: 'Sale not found' }
+    const due = this.dueUsd(order.id, order.grand_usd)
     this.assertStock(order.id)
+    const paymentId = randomUUID()
     tx(this.db, () => {
-      this.db.prepare(`UPDATE payments SET status = 'approved', qr_trust_level = 'cashier_asserted' WHERE id = ?`).run(payment.id)
-      this.audit('tender.khqr_assert', 'payment', payment.id, { md5: payment.khqr_md5 })
+      this.db
+        .prepare(
+          `INSERT INTO payments (id, order_id, method, direction, status, tender_currency, amount_tendered, amount_applied_usd,
+           change_amount, rounding_variance_khr, fx_rate, idempotency_key, brand, qr_trust_level, created_at)
+           VALUES (?, ?, 'aba', 'in', 'approved', 'USD', ?, ?, '0', '0', ?, ?, 'ABA', 'cashier_asserted', ?)`
+        )
+        .run(paymentId, order.id, fixed(dec(due), 4), fixed(dec(due), 4), order.fx_rate, randomUUID(), new Date().toISOString())
+      this.audit('tender.aba', 'payment', paymentId, { amount: due, bank: 'ABA' })
       if (this.settled(order.id, order.grand_usd)) this.completeOrder(order.id)
     })
-    this.khqr = null
+    this.abaWait = null
     if (this.session && this.session.orderId === order.id) this.session.orderId = null
     this.holdThanks(formatUsd('0'))
-    void this.afterSale(order.id, false)
     this.bump()
-    return { ok: true, snapshot: this.snapshot(), toast: 'QR marked paid' }
+    return this.askPrint(order.id, 'ABA payment recorded')
   }
 
   xReport(): ActionResult<XReport> {
@@ -779,6 +830,8 @@ export class PosService {
   }
 
   recentOrders(): RecentOrder[] {
+    const gate = this.need('report.z')
+    if (!gate.ok) return []
     return (this.db
       .prepare(
         `SELECT o.id, o.ticket_no, o.grand_usd, o.completed_at, u.display_name AS cashier,
@@ -896,8 +949,10 @@ export class PosService {
       .prepare(
         `SELECT p.id, p.sku, p.name_en, p.name_km, p.category, p.list_price, p.reorder_point,
           COALESCE((SELECT SUM(CAST(qty AS REAL)) FROM stock_movements m WHERE m.product_id = p.id), 0) AS on_hand,
-          (SELECT b.expiry_date FROM inventory_batches b WHERE b.product_id = p.id AND b.status = 'active' ORDER BY (b.expiry_date IS NULL), b.expiry_date LIMIT 1) AS next_expiry
-         FROM products p WHERE p.active = 1 ORDER BY p.category, p.name_en`
+          (SELECT b.expiry_date FROM inventory_batches b WHERE b.product_id = p.id AND b.status = 'active' ORDER BY (b.expiry_date IS NULL), b.expiry_date LIMIT 1) AS next_expiry,
+          COALESCE(s.name, '') AS supplier_name, COALESCE(s.phone, '') AS supplier_phone
+         FROM products p LEFT JOIN suppliers s ON s.id = p.supplier_id
+         WHERE p.active = 1 ORDER BY p.category, p.name_en`
       )
       .all() as Row[]
     return {
@@ -913,7 +968,10 @@ export class PosService {
         onHand: fixed(dec(row.on_hand), 3),
         reorderPoint: String(row.reorder_point),
         nextExpiry: row.next_expiry,
-        low: dec(row.on_hand).lte(dec(row.reorder_point))
+        low: dec(row.on_hand).lte(dec(row.reorder_point)),
+        out: dec(row.on_hand).lte(0),
+        supplierName: row.supplier_name || '',
+        supplierPhone: row.supplier_phone || ''
       }))
     }
   }
@@ -978,11 +1036,13 @@ export class PosService {
     if (!gate.ok) return gate
     const rows = this.db
       .prepare(
-        `SELECT b.id, b.received_at, b.batch_code, b.expiry_date, b.unit_cost_usd,
+        `SELECT b.id, b.received_at, b.batch_code, b.expiry_date, b.unit_cost_usd, b.sell_price_usd, p.list_price,
           p.sku, p.name_en, p.name_km,
           COALESCE((SELECT SUM(CAST(m.qty AS REAL)) FROM stock_movements m WHERE m.batch_id = b.id AND m.movement_type = 'grn'), 0) AS qty,
-          COALESCE((SELECT u.display_name FROM stock_movements m JOIN users u ON u.id = m.created_by WHERE m.batch_id = b.id AND m.movement_type = 'grn' LIMIT 1), '') AS received_by
+          COALESCE((SELECT u.display_name FROM stock_movements m JOIN users u ON u.id = m.created_by WHERE m.batch_id = b.id AND m.movement_type = 'grn' LIMIT 1), '') AS received_by,
+          COALESCE(s.name, '') AS supplier_name, COALESCE(s.phone, '') AS supplier_phone
          FROM inventory_batches b JOIN products p ON p.id = b.product_id
+         LEFT JOIN suppliers s ON s.id = COALESCE(b.supplier_id, p.supplier_id)
          ORDER BY b.received_at DESC, p.name_en`
       )
       .all() as Row[]
@@ -1002,9 +1062,12 @@ export class PosService {
         nameKm: row.name_km,
         qty: fixed(lineQty, 3),
         unitCostUsd: fixed(dec(row.unit_cost_usd || 0), 4),
+        sellPriceUsd: fixed(dec(row.sell_price_usd || row.list_price || 0), 2),
         costUsd: fixed(lineCost, 2),
         expiry: row.expiry_date,
-        receivedBy: row.received_by || ''
+        receivedBy: row.received_by || '',
+        supplierName: row.supplier_name || '',
+        supplierPhone: row.supplier_phone || ''
       }
     })
     return {
@@ -1014,33 +1077,218 @@ export class PosService {
     }
   }
 
+  listStaff(): ActionResult<StaffAdminData> {
+    const gate = this.need('admin.users')
+    if (!gate.ok) return gate
+    const users = (
+      this.db
+        .prepare(
+          `SELECT u.id, u.display_name, u.role_id, u.shift_no, u.active, COALESCE(r.name, u.role_id) AS role_name
+           FROM users u LEFT JOIN roles r ON r.id = u.role_id
+           ORDER BY u.active DESC, u.display_name`
+        )
+        .all() as Row[]
+    ).map(
+      (row): StaffUserRow => ({
+        id: row.id,
+        name: row.display_name,
+        role: row.role_id,
+        roleName: row.role_name,
+        shiftNo: row.shift_no ?? null,
+        active: row.active === 1
+      })
+    )
+    const roles = (
+      this.db.prepare('SELECT id, name FROM roles ORDER BY name, id').all() as { id: string; name: string }[]
+    ).map((row): RoleRow => ({
+      id: row.id,
+      name: row.name || row.id,
+      builtin: BUILTIN_ROLES.includes(row.id),
+      perms: (this.db.prepare('SELECT perm FROM role_permissions WHERE role_id = ? ORDER BY perm').all(row.id) as { perm: string }[]).map((p) => p.perm)
+    }))
+    return { ok: true, snapshot: this.snapshot(), data: { users, roles, perms: PERM_OPTIONS } }
+  }
+
+  saveUser(input: { id?: string; name?: string; pin?: string; role?: string; shiftNo?: string | number | null; active?: boolean }): ActionResult {
+    const gate = this.need('admin.users')
+    if (!gate.ok) return gate
+    const name = String(input.name || '').trim()
+    const role = String(input.role || '').trim()
+    const pin = String(input.pin || '').trim()
+    if (!name) return { ok: false, error: 'Name is required', snapshot: this.snapshot() }
+    const roleRow = this.db.prepare('SELECT id FROM roles WHERE id = ?').get(role) as { id: string } | undefined
+    if (!roleRow) return { ok: false, error: 'Choose a role', snapshot: this.snapshot() }
+    const shiftRaw = input.shiftNo == null || input.shiftNo === '' ? null : Number(input.shiftNo)
+    if (shiftRaw != null && (!Number.isInteger(shiftRaw) || shiftRaw < 1 || shiftRaw > 9)) {
+      return { ok: false, error: 'Shift must be 1 to 9', snapshot: this.snapshot() }
+    }
+    if (role === 'cashier' && shiftRaw == null) return { ok: false, error: 'Cashier needs a shift number', snapshot: this.snapshot() }
+    const existing = input.id ? (this.db.prepare('SELECT * FROM users WHERE id = ?').get(input.id) as Row | undefined) : undefined
+    if (input.id && !existing) return { ok: false, error: 'Unknown user', snapshot: this.snapshot() }
+    if (!existing && !pin) return { ok: false, error: 'PIN is required', snapshot: this.snapshot() }
+    if (pin && !/^\d{4,6}$/.test(pin)) return { ok: false, error: 'PIN must be 4 to 6 digits', snapshot: this.snapshot() }
+    if (pin && this.pinTaken(pin, existing?.id)) return { ok: false, error: 'PIN already used', snapshot: this.snapshot() }
+    const active = input.active == null ? (existing ? existing.active === 1 : true) : Boolean(input.active)
+    if (existing && existing.id === this.session?.userId && !active) {
+      return { ok: false, error: 'You cannot turn off your own account', snapshot: this.snapshot() }
+    }
+    const open = this.openShiftRow()
+    if (existing && open && open.cashier_id === existing.id && (!active || role !== existing.role_id)) {
+      return { ok: false, error: 'Close this user shift first', snapshot: this.snapshot() }
+    }
+    if (existing && existing.role_id === 'admin' && existing.active === 1 && (role !== 'admin' || !active) && this.activeAdminCount() <= 1) {
+      return { ok: false, error: 'Keep at least one admin', snapshot: this.snapshot() }
+    }
+    const id = existing?.id || randomUUID()
+    if (existing) {
+      this.db
+        .prepare('UPDATE users SET display_name = ?, role_id = ?, shift_no = ?, active = ? WHERE id = ?')
+        .run(name, role, shiftRaw, active ? 1 : 0, id)
+      if (pin) this.db.prepare('UPDATE users SET pin_hash = ? WHERE id = ?').run(hashPin(pin), id)
+    } else {
+      this.db
+        .prepare('INSERT INTO users (id, display_name, pin_hash, role_id, shift_no, active) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, name, hashPin(pin), role, shiftRaw, active ? 1 : 0)
+    }
+    this.db.prepare('DELETE FROM user_store_roles WHERE user_id = ?').run(id)
+    this.db.prepare('INSERT INTO user_store_roles (user_id, role_id) VALUES (?, ?)').run(id, role)
+    this.audit(existing ? 'user.update' : 'user.create', 'user', id, { name, role, shiftNo: shiftRaw, active })
+    this.refreshSessionUser()
+    this.bump()
+    return { ok: true, snapshot: this.snapshot(), toast: existing ? 'User saved' : 'User added' }
+  }
+
+  saveRole(input: { id?: string; name?: string; perms?: string[] }): ActionResult {
+    const gate = this.need('admin.users')
+    if (!gate.ok) return gate
+    const name = String(input.name || '').trim()
+    if (!name) return { ok: false, error: 'Role name is required', snapshot: this.snapshot() }
+    const allowed = new Set(PERM_OPTIONS.map((row) => row.id))
+    const perms = [...new Set((input.perms || []).map((perm) => String(perm)).filter((perm) => allowed.has(perm)))]
+    if (!perms.length) return { ok: false, error: 'Choose at least one permission', snapshot: this.snapshot() }
+    const existing = input.id ? (this.db.prepare('SELECT id, name FROM roles WHERE id = ?').get(input.id) as { id: string; name: string } | undefined) : undefined
+    if (input.id && !existing) return { ok: false, error: 'Unknown role', snapshot: this.snapshot() }
+    if (existing && BUILTIN_ROLES.includes(existing.id)) return { ok: false, error: 'Built-in roles stay locked', snapshot: this.snapshot() }
+    const clash = this.db.prepare('SELECT id FROM roles WHERE lower(name) = lower(?) AND id != ?').get(name, existing?.id || '') as { id: string } | undefined
+    if (clash) return { ok: false, error: 'Role name already used', snapshot: this.snapshot() }
+    const id = existing?.id || `role-${randomUUID()}`
+    if (existing) this.db.prepare('UPDATE roles SET name = ? WHERE id = ?').run(name, id)
+    else this.db.prepare('INSERT INTO roles (id, name) VALUES (?, ?)').run(id, name)
+    this.db.prepare('DELETE FROM role_permissions WHERE role_id = ?').run(id)
+    for (const perm of perms) {
+      this.db.prepare('INSERT OR IGNORE INTO permissions (perm) VALUES (?)').run(perm)
+      this.db.prepare('INSERT INTO role_permissions (role_id, perm) VALUES (?, ?)').run(id, perm)
+    }
+    this.audit(existing ? 'role.update' : 'role.create', 'role', id, { name, perms })
+    this.refreshSessionUser()
+    this.bump()
+    return { ok: true, snapshot: this.snapshot(), toast: existing ? 'Role saved' : 'Role added' }
+  }
+
+  adminShifts(): ActionResult<AdminShiftReport> {
+    const gate = this.need('report.admin')
+    if (!gate.ok) return gate
+    const rows = this.db
+      .prepare(
+        `SELECT s.*, u.display_name AS cashier, u.shift_no AS shift_no
+         FROM shifts s JOIN users u ON u.id = s.cashier_id
+         ORDER BY s.opened_at DESC`
+      )
+      .all() as Row[]
+    const mapped = rows.map((row) => ({
+      id: row.id,
+      cashier: row.cashier,
+      shiftNo: row.shift_no ?? null,
+      status: row.status,
+      openedAt: row.opened_at,
+      closedAt: row.closed_at,
+      openingUsd: fixed(dec(row.opening_float_usd || 0), 2),
+      openingKhr: fixed(dec(row.opening_float_khr || 0), 0),
+      countedUsd: row.counted_usd == null ? null : fixed(dec(row.counted_usd), 2),
+      countedKhr: row.counted_khr == null ? null : fixed(dec(row.counted_khr), 0),
+      expectedUsd: row.expected_usd == null ? null : fixed(dec(row.expected_usd), 2),
+      expectedKhr: row.expected_khr == null ? null : fixed(dec(row.expected_khr), 0),
+      varianceUsd: row.variance_usd == null ? null : fixed(dec(row.variance_usd), 2),
+      varianceKhr: row.variance_khr == null ? null : fixed(dec(row.variance_khr), 0)
+    }))
+    return {
+      ok: true,
+      snapshot: this.snapshot(),
+      data: {
+        openCount: mapped.filter((row) => row.status === 'open').length,
+        closedCount: mapped.filter((row) => row.status === 'closed').length,
+        rows: mapped
+      }
+    }
+  }
+
+  stockChanges(): ActionResult<StockChangeRow[]> {
+    const gate = this.need('stock.read')
+    if (!gate.ok) return gate
+    const rows = this.db
+      .prepare(
+        `SELECT m.id, m.occurred_at, m.movement_type, m.qty, p.sku, p.name_en, p.name_km,
+          COALESCE(u.display_name, m.created_by) AS actor
+         FROM stock_movements m
+         JOIN products p ON p.id = m.product_id
+         LEFT JOIN users u ON u.id = m.created_by
+         WHERE m.movement_type IN ('grn', 'damage', 'shrink', 'expiry_writeoff', 'cycle_count_adj')
+         ORDER BY m.occurred_at DESC, m.id DESC
+         LIMIT 100`
+      )
+      .all() as Row[]
+    return {
+      ok: true,
+      snapshot: this.snapshot(),
+      data: rows.map((row) => ({
+        id: row.id,
+        at: row.occurred_at,
+        sku: row.sku,
+        nameEn: row.name_en,
+        nameKm: row.name_km,
+        kind: row.movement_type,
+        qty: fixed(dec(row.qty), 3),
+        by: row.actor || ''
+      }))
+    }
+  }
+
   stockList(): Row[] {
     this.need('stock.read')
     return this.db
       .prepare(
-        `SELECT p.id, p.sku, p.name_en, p.name_km, p.category, p.reorder_point, p.list_price,
+        `SELECT p.id, p.sku, p.name_en, p.name_km, p.category, p.reorder_point, p.list_price, p.discount_kind, p.discount_value, p.photo_file, p.supplier_id,
           COALESCE((SELECT SUM(CAST(qty AS REAL)) FROM stock_movements m WHERE m.product_id = p.id), 0) AS on_hand,
-          (SELECT b.expiry_date FROM inventory_batches b WHERE b.product_id = p.id AND b.status = 'active' ORDER BY (b.expiry_date IS NULL), b.expiry_date LIMIT 1) AS next_expiry
-         FROM products p WHERE p.active = 1 ORDER BY p.category, p.name_en`
+          (SELECT b.expiry_date FROM inventory_batches b WHERE b.product_id = p.id AND b.status = 'active' ORDER BY (b.expiry_date IS NULL), b.expiry_date LIMIT 1) AS next_expiry,
+          COALESCE(s.name, '') AS supplier_name, COALESCE(s.phone, '') AS supplier_phone
+         FROM products p LEFT JOIN suppliers s ON s.id = p.supplier_id
+         WHERE p.active = 1 ORDER BY p.category, p.name_en`
       )
       .all() as Row[]
   }
 
-  receive(input: { productId: string; qty: string; cost: string; expiry: string; batchCode: string }): ActionResult {
+  receive(input: { productId: string; qty: string; cost: string; price: string; expiry: string; batchCode?: string; supplierId: string }): ActionResult {
     const gate = this.need('stock.grn')
     if (!gate.ok) return gate
     const qty = dec(input.qty)
     if (qty.lte(0)) return { ok: false, error: 'Quantity must be positive' }
-    const product = this.db.prepare('SELECT id FROM products WHERE id = ? AND active = 1').get(input.productId)
+    const price = dec(input.price || '0')
+    if (price.lte(0)) return { ok: false, error: 'Selling price is required' }
+    const supplier = this.requireSupplier(input.supplierId)
+    if (!supplier.ok) return supplier
+    const product = this.db.prepare('SELECT id, sku FROM products WHERE id = ? AND active = 1').get(input.productId) as { id: string; sku: string } | undefined
     if (!product) return { ok: false, error: 'Unknown product' }
     const batchId = randomUUID()
     const at = new Date().toISOString()
+    const sellPrice = fixed(price, 4)
+    const lot = this.nextLot(product.id, product.sku)
     tx(this.db, () => {
       this.db
         .prepare(
-          `INSERT INTO inventory_batches (id, product_id, batch_code, expiry_date, unit_cost_usd, received_at) VALUES (?, ?, ?, ?, ?, ?)`
+          `INSERT INTO inventory_batches (id, product_id, batch_code, expiry_date, unit_cost_usd, sell_price_usd, received_at, supplier_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
         )
-        .run(batchId, input.productId, input.batchCode || batchId.slice(0, 8), input.expiry || null, fixed(dec(input.cost || '0'), 4), at)
+        .run(batchId, input.productId, lot, input.expiry || null, fixed(dec(input.cost || '0'), 4), sellPrice, at, input.supplierId)
+      this.db.prepare('UPDATE products SET list_price = ?, supplier_id = ? WHERE id = ?').run(sellPrice, input.supplierId, input.productId)
       this.movement({
         productId: input.productId,
         batchId,
@@ -1054,7 +1302,7 @@ export class PosService {
       this.audit('stock.grn', 'batch', batchId, input)
     })
     this.bump()
-    return { ok: true, snapshot: this.snapshot(), toast: 'Stock received' }
+    return { ok: true, snapshot: this.snapshot(), toast: `Stock received · lot ${lot}` }
   }
 
   createProduct(input: {
@@ -1067,36 +1315,42 @@ export class PosService {
     qty: string
     cost: string
     expiry: string
-    batchCode: string
-  }): ActionResult {
+    batchCode?: string
+    supplierId: string
+  }): ActionResult<{ id: string }> {
     const gate = this.need('stock.grn')
     if (!gate.ok) return gate
     const sku = input.sku.trim().toUpperCase()
     const nameEn = input.nameEn.trim()
     const nameKm = input.nameKm.trim() || nameEn
     if (!sku || !nameEn) return { ok: false, error: 'SKU and name are required' }
+    const supplier = this.requireSupplier(input.supplierId)
+    if (!supplier.ok) return supplier
     if (this.db.prepare('SELECT id FROM products WHERE sku = ?').get(sku)) return { ok: false, error: 'SKU already exists' }
     const barcode = input.barcode.trim() || `2${Date.now()}`.slice(0, 13)
     if (this.db.prepare('SELECT barcode FROM product_barcodes WHERE barcode = ?').get(barcode)) return { ok: false, error: 'Barcode already exists' }
     const qty = dec(input.qty || '0')
     if (qty.lt(0)) return { ok: false, error: 'Quantity cannot be negative' }
+    if (dec(input.price || '0').lte(0)) return { ok: false, error: 'Selling price is required' }
     const id = randomUUID()
     const at = new Date().toISOString()
+    let lot = ''
     tx(this.db, () => {
       this.db
         .prepare(
-          `INSERT INTO products (id, sku, name_en, name_km, category, list_price, tax_rate, min_age, reorder_point, price_currency)
-           VALUES (?, ?, ?, ?, ?, ?, '0', NULL, '0', 'USD')`
+          `INSERT INTO products (id, sku, name_en, name_km, category, list_price, tax_rate, min_age, reorder_point, price_currency, supplier_id)
+           VALUES (?, ?, ?, ?, ?, ?, '0', NULL, '0', 'USD', ?)`
         )
-        .run(id, sku, nameEn, nameKm, input.category.trim() || 'Grocery', fixed(dec(input.price || '0'), 4))
+        .run(id, sku, nameEn, nameKm, input.category.trim() || 'Grocery', fixed(dec(input.price || '0'), 4), input.supplierId)
       this.db.prepare('INSERT INTO product_barcodes (barcode, product_id, symbology) VALUES (?, ?, ?)').run(barcode, id, 'code128')
       if (qty.gt(0)) {
         const batchId = randomUUID()
+        lot = this.nextLot(id, sku)
         this.db
           .prepare(
-            `INSERT INTO inventory_batches (id, product_id, batch_code, expiry_date, unit_cost_usd, received_at) VALUES (?, ?, ?, ?, ?, ?)`
+            `INSERT INTO inventory_batches (id, product_id, batch_code, expiry_date, unit_cost_usd, sell_price_usd, received_at, supplier_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
           )
-          .run(batchId, id, input.batchCode.trim() || 'OPEN', input.expiry || null, fixed(dec(input.cost || '0'), 4), at)
+          .run(batchId, id, lot, input.expiry || null, fixed(dec(input.cost || '0'), 4), fixed(dec(input.price), 4), at, input.supplierId)
         this.movement({
           productId: id,
           batchId,
@@ -1111,7 +1365,201 @@ export class PosService {
       this.audit('stock.product', 'product', id, input)
     })
     this.bump()
-    return { ok: true, snapshot: this.snapshot(), toast: 'Item added' }
+    return { ok: true, snapshot: this.snapshot(), toast: lot ? `Item added · lot ${lot}` : 'Item added', data: { id } }
+  }
+
+  async saveProductPhoto(productId: string, mime: string, dataBase64: string): Promise<ActionResult> {
+    const gate = this.need('stock.grn')
+    if (!gate.ok) return gate
+    const product = this.db.prepare('SELECT id FROM products WHERE id = ? AND active = 1').get(productId) as { id: string } | undefined
+    if (!product) return { ok: false, error: 'Unknown product' }
+    if (!/^image\/(jpeg|jpg|png|webp)$/i.test(mime)) return { ok: false, error: 'Use a JPG, PNG, or WEBP photo' }
+    const raw = Buffer.from(dataBase64.replace(/^data:[^;]+;base64,/, ''), 'base64')
+    if (!raw.length) return { ok: false, error: 'Photo is empty' }
+    if (raw.length > 6 * 1024 * 1024) return { ok: false, error: 'Photo must be under 6 MB' }
+    if (!this.photoDir) return { ok: false, error: 'Photo storage is not ready' }
+    mkdirSync(this.photoDir, { recursive: true })
+    const image = await loadImage(raw)
+    const scale = Math.min(1, 640 / Math.max(image.width, image.height))
+    const width = Math.max(1, Math.round(image.width * scale))
+    const height = Math.max(1, Math.round(image.height * scale))
+    const canvas = createCanvas(width, height)
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, width, height)
+    ctx.drawImage(image, 0, 0, width, height)
+    const file = `${productId}.jpg`
+    writeFileSync(join(this.photoDir, file), canvas.toBuffer('image/jpeg', 82))
+    this.db.prepare('UPDATE products SET photo_file = ? WHERE id = ?').run(file, productId)
+    this.audit('stock.photo', 'product', productId, { file })
+    this.bump()
+    return { ok: true, snapshot: this.snapshot(), toast: 'Photo saved' }
+  }
+
+  productPhoto(productId: string): { ok: true; bytes: Buffer; mime: string } | { ok: false; error: string; code?: string } {
+    if (!this.session?.perms.includes('stock.read') && !this.session?.perms.includes('sale.create') && !this.session?.perms.includes('report.export')) {
+      return { ok: false, error: 'Not allowed for this role', code: 'FORBIDDEN' }
+    }
+    const product = this.db.prepare('SELECT photo_file FROM products WHERE id = ?').get(productId) as { photo_file: string | null } | undefined
+    if (!product?.photo_file || !this.photoDir) return { ok: false, error: 'No photo' }
+    const path = join(this.photoDir, product.photo_file)
+    if (!existsSync(path)) return { ok: false, error: 'No photo' }
+    return { ok: true, bytes: readFileSync(path), mime: 'image/jpeg' }
+  }
+
+  photoJpeg(productId: string): Buffer | null {
+    const product = this.db.prepare('SELECT photo_file FROM products WHERE id = ?').get(productId) as { photo_file: string | null } | undefined
+    if (!product?.photo_file || !this.photoDir) return null
+    const path = join(this.photoDir, product.photo_file)
+    return existsSync(path) ? readFileSync(path) : null
+  }
+
+  listSuppliers(): ActionResult<SupplierRow[]> {
+    const gate = this.need('stock.read')
+    if (!gate.ok) return gate
+    const rows = this.db
+      .prepare(`SELECT id, name, contact_name, phone, email, address, notes FROM suppliers ORDER BY name`)
+      .all() as Row[]
+    return {
+      ok: true,
+      snapshot: this.snapshot(),
+      data: rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        contactName: row.contact_name || '',
+        phone: row.phone || '',
+        email: row.email || '',
+        address: row.address || '',
+        notes: row.notes || ''
+      }))
+    }
+  }
+
+  saveSupplier(input: {
+    id?: string
+    name: string
+    contactName: string
+    phone: string
+    email: string
+    address: string
+    notes: string
+  }): ActionResult {
+    const gate = this.need('stock.grn')
+    if (!gate.ok) return gate
+    const name = input.name.trim()
+    if (!name) return { ok: false, error: 'Supplier name is required' }
+    const phone = input.phone.trim()
+    const email = input.email.trim()
+    if (!phone && !email) return { ok: false, error: 'Supplier phone or email is required' }
+    const contactName = input.contactName.trim()
+    const address = input.address.trim()
+    const notes = input.notes.trim()
+    if (input.id) {
+      const existing = this.db.prepare('SELECT id FROM suppliers WHERE id = ?').get(input.id) as { id: string } | undefined
+      if (!existing) return { ok: false, error: 'Unknown supplier' }
+      this.db
+        .prepare(`UPDATE suppliers SET name = ?, contact_name = ?, phone = ?, email = ?, address = ?, notes = ? WHERE id = ?`)
+        .run(name, contactName, phone, email, address, notes, input.id)
+      this.audit('stock.supplier', 'supplier', input.id, input)
+      this.bump()
+      return { ok: true, snapshot: this.snapshot(), toast: 'Supplier updated' }
+    }
+    const id = randomUUID()
+    this.db
+      .prepare(
+        `INSERT INTO suppliers (id, name, contact_name, phone, email, address, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(id, name, contactName, phone, email, address, notes, new Date().toISOString())
+    this.audit('stock.supplier', 'supplier', id, input)
+    this.bump()
+    return { ok: true, snapshot: this.snapshot(), toast: 'Supplier saved' }
+  }
+
+  adminExport(kind: string): ActionResult<ExportTable> {
+    const gate = this.need('report.export')
+    if (!gate.ok) return gate
+    const outOnly = kind === 'outofstock'
+    if (kind !== 'products' && !outOnly) return { ok: false, error: 'Unknown export' }
+    const rows = this.db
+      .prepare(
+        `SELECT p.id, p.sku, p.name_en, p.name_km, p.category, p.list_price, p.discount_kind, p.discount_value, p.photo_file, p.reorder_point, p.unit,
+          COALESCE((SELECT barcode FROM product_barcodes WHERE product_id = p.id LIMIT 1), '') AS barcode,
+          COALESCE((SELECT SUM(CAST(qty AS REAL)) FROM stock_movements m WHERE m.product_id = p.id), 0) AS on_hand,
+          (SELECT b.expiry_date FROM inventory_batches b WHERE b.product_id = p.id AND b.status = 'active' ORDER BY (b.expiry_date IS NULL), b.expiry_date LIMIT 1) AS next_expiry,
+          (SELECT b.unit_cost_usd FROM inventory_batches b WHERE b.product_id = p.id ORDER BY b.received_at DESC LIMIT 1) AS last_cost,
+          (SELECT b.batch_code FROM inventory_batches b WHERE b.product_id = p.id ORDER BY b.received_at DESC LIMIT 1) AS last_lot,
+          COALESCE(s.name, '') AS supplier_name,
+          COALESCE(s.contact_name, '') AS contact_name,
+          COALESCE(s.phone, '') AS phone,
+          COALESCE(s.email, '') AS email,
+          COALESCE(s.address, '') AS address
+         FROM products p LEFT JOIN suppliers s ON s.id = p.supplier_id
+         WHERE p.active = 1
+         ORDER BY p.category, p.name_en`
+      )
+      .all() as Row[]
+    const chosen = rows.filter((row) => !outOnly || dec(row.on_hand).lte(0))
+    const photos = chosen.map((row) => this.photoJpeg(String(row.id)))
+    const mapped = chosen
+      .map((row) => {
+        const onHand = dec(row.on_hand)
+        const status = onHand.lte(0) ? 'Out of stock' : onHand.lte(dec(row.reorder_point)) ? 'Low' : 'OK'
+        return [
+          this.photoJpeg(String(row.id)) ? 'Photo' : '',
+          String(row.sku),
+          String(row.name_en),
+          String(row.name_km),
+          String(row.category),
+          String(row.barcode || ''),
+          String(row.unit || 'ea'),
+          fixed(dec(row.list_price), 2),
+          String(row.discount_kind || 'none'),
+          fixed(dec(row.discount_value || 0), 2),
+          fixed(onHand, 3),
+          String(row.reorder_point),
+          status,
+          String(row.next_expiry || ''),
+          row.last_cost ? fixed(dec(row.last_cost), 4) : '',
+          String(row.last_lot || ''),
+          String(row.supplier_name || ''),
+          String(row.contact_name || ''),
+          String(row.phone || ''),
+          String(row.email || ''),
+          String(row.address || '')
+        ]
+      })
+    return {
+      ok: true,
+      snapshot: this.snapshot(),
+      data: {
+        title: outOnly ? 'Out of stock' : 'Products',
+        photos,
+        headers: [
+          'Photo',
+          'SKU',
+          'Name EN',
+          'Name KM',
+          'Category',
+          'Barcode',
+          'Unit',
+          'Selling price USD',
+          'Discount type',
+          'Discount value',
+          'On hand',
+          'Reorder',
+          'Status',
+          'Next expiry',
+          'Last cost USD',
+          'Last lot',
+          'Supplier',
+          'Contact',
+          'Phone',
+          'Email',
+          'Address'
+        ],
+        rows: mapped
+      }
+    }
   }
 
   writeOff(input: { productId: string; qty: string; reason: 'damage' | 'shrink' | 'expiry_writeoff' }): ActionResult {
@@ -1184,16 +1632,6 @@ export class PosService {
     return { ok: true, snapshot: this.snapshot(), toast: `Terminal training: ${sim}` }
   }
 
-  outboxBatch(limit = 50): Row[] {
-    return this.db.prepare('SELECT * FROM sync_outbox WHERE sent_at IS NULL ORDER BY seq LIMIT ?').all(limit) as Row[]
-  }
-
-  markSent(keys: string[]): void {
-    const stmt = this.db.prepare('UPDATE sync_outbox SET sent_at = ?, attempts = attempts + 1 WHERE idempotency_key = ?')
-    for (const key of keys) stmt.run(new Date().toISOString(), key)
-    this.bump()
-  }
-
   async flushPrint(): Promise<void> {
     const job = this.db
       .prepare(`SELECT * FROM print_jobs WHERE status IN ('queued','blocked_paper','blocked_cover') ORDER BY created_at LIMIT 1`)
@@ -1245,7 +1683,6 @@ export class PosService {
           card: { amountUsd: amount.toFixed(2), phase: 'approved', message: 'Approved' },
           thanks: { change: formatUsd('0'), changeCurrency: 'USD', dwellMs: 4000 }
         }
-        void this.afterSale(orderId, false)
       }
       return
     }
@@ -1278,16 +1715,9 @@ export class PosService {
       bytes = asciiReceipt(doc)
     }
     const at = new Date().toISOString()
-    if (kick) {
-      this.db
-        .prepare(`INSERT INTO print_jobs (id, kind, status, payload, preview_text, ref_id, created_at) VALUES (?, 'drawer_kick', 'queued', ?, '', ?, ?)`)
-        .run(randomUUID(), DRAWER_PIN2, orderId, at)
-    }
     this.db
       .prepare(`INSERT INTO print_jobs (id, kind, status, payload, preview_text, ref_id, created_at) VALUES (?, 'receipt', 'queued', ?, ?, ?, ?)`)
       .run(randomUUID(), bytes, previewFromDoc(doc), orderId, at)
-    this.outbox('order', orderId, { id: orderId, ticket: doc.ticketNo })
-    await this.flushPrint()
     await this.flushPrint()
   }
 
@@ -1310,10 +1740,17 @@ export class PosService {
       tax: formatUsd(order.tax_usd),
       grand: formatUsd(order.grand_usd),
       khrCash: formatKhr(dueKhr.toFixed(0)),
-      payments: payments.map((p) => ({
-        label: `${p.method} ${p.tender_currency}`,
-        amount: p.tender_currency === 'KHR' ? formatKhr(p.amount_tendered) : formatUsd(p.amount_tendered)
-      })),
+      promoKm: Number(order.discount_usd) > 0 ? order.promo_note_km || '' : '',
+      promoEn: Number(order.discount_usd) > 0 ? order.promo_note_en || '' : '',
+      payments: payments.map((p) => {
+        const labels = paymentLabels(p.method, p.tender_currency)
+        return {
+          label: `${labels.labelEn} ${p.tender_currency}`,
+          labelKm: labels.labelKm,
+          labelEn: labels.labelEn,
+          amount: p.tender_currency === 'KHR' ? formatKhr(p.amount_tendered) : formatUsd(p.amount_tendered)
+        }
+      }),
       changeLabel: 'Change',
       change: change ? (change.change_currency === 'KHR' ? formatKhr(change.change_amount) : formatUsd(change.change_amount)) : formatUsd('0'),
       reprint
@@ -1325,17 +1762,82 @@ export class PosService {
     for (const line of lines) this.consume(line.product_id, line.qty, 'sale', 'order_line', line.id)
     this.db.prepare(`UPDATE orders SET status = 'completed', completed_at = ? WHERE id = ?`).run(new Date().toISOString(), orderId)
     this.audit('sale.complete', 'order', orderId, {})
+    const ticket = this.db.prepare('SELECT ticket_no FROM orders WHERE id = ?').get(orderId) as { ticket_no: number }
+    this.outbox('order', orderId, { id: orderId, ticket: ticket.ticket_no })
+  }
+
+  private orderCompleted(orderId: string): boolean {
+    const order = this.db.prepare('SELECT status FROM orders WHERE id = ?').get(orderId) as { status: string } | undefined
+    return order?.status === 'completed'
+  }
+
+  private askPrint(orderId: string, toast: string): ActionResult {
+    const order = this.db.prepare('SELECT ticket_no FROM orders WHERE id = ?').get(orderId) as { ticket_no: number }
+    return { ok: true, snapshot: this.snapshot(), toast, printAsk: { orderId, ticketNo: order.ticket_no } }
+  }
+
+  private async kickDrawer(orderId: string): Promise<void> {
+    const at = new Date().toISOString()
+    this.db
+      .prepare(`INSERT INTO print_jobs (id, kind, status, payload, preview_text, ref_id, created_at) VALUES (?, 'drawer_kick', 'queued', ?, '', ?, ?)`)
+      .run(randomUUID(), DRAWER_PIN2, orderId, at)
+    await this.flushPrint()
+  }
+
+  async printReceipt(orderId: string): Promise<ActionResult> {
+    const gate = this.need('sale.create')
+    if (!gate.ok) return gate
+    if (!this.orderCompleted(orderId)) return { ok: false, error: 'Sale not found' }
+    await this.afterSale(orderId, false)
+    return { ok: true, snapshot: this.snapshot(), toast: 'Receipt printed' }
   }
 
   private assertStock(orderId: string): void {
     const lines = this.db.prepare('SELECT product_id, qty, name_en FROM order_lines WHERE order_id = ?').all(orderId) as Row[]
     for (const line of lines) {
-      if (this.onHand(line.product_id).lt(dec(line.qty))) throw new Error(`Not enough stock: ${line.name_en}`)
+      const gate = this.assertCanSell(line.product_id, line.name_en, dec(line.qty), orderId)
+      if (!gate.ok) throw new Error(gate.error)
     }
+  }
+
+  private assertCanSell(productId: string, nameEn: string, qty: Decimal, orderId: string): ActionResult {
+    const available = this.availableToSell(productId, orderId)
+    if (available.lte(0)) return { ok: false, error: `Out of stock: ${nameEn}`, snapshot: this.snapshot() }
+    if (qty.gt(available)) return { ok: false, error: `Not enough stock: ${nameEn} (${String(Number(fixed(available, 3)))} left)`, snapshot: this.snapshot() }
+    return { ok: true, snapshot: this.snapshot() }
+  }
+
+  private availableToSell(productId: string, exceptOrderId?: string): Decimal {
+    return this.onHand(productId).minus(this.reserved(productId, exceptOrderId))
+  }
+
+  private reserved(productId: string, exceptOrderId?: string): Decimal {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(CAST(l.qty AS REAL)), 0) AS n
+         FROM order_lines l
+         JOIN orders o ON o.id = l.order_id
+         WHERE l.product_id = ? AND o.status IN ('open', 'parked') AND o.id != ?`
+      )
+      .get(productId, exceptOrderId || '') as { n: number }
+    return dec(row.n)
+  }
+
+  private nextLot(productId: string, sku: string): string {
+    const rows = this.db.prepare('SELECT batch_code FROM inventory_batches WHERE product_id = ?').all(productId) as { batch_code: string | null }[]
+    const used = new Set(rows.map((row) => row.batch_code || ''))
+    let n = rows.length + 1
+    let lot = `${sku}-L${String(n).padStart(3, '0')}`
+    while (used.has(lot)) {
+      n += 1
+      lot = `${sku}-L${String(n).padStart(3, '0')}`
+    }
+    return lot
   }
 
   private consume(productId: string, qtyRaw: string, type: string, refType: string, refId: string): void {
     let left = dec(qtyRaw)
+    if (this.onHand(productId).lt(left)) throw new Error('Not enough stock')
     const batches = this.db
       .prepare(
         `SELECT id, unit_cost_usd FROM inventory_batches WHERE product_id = ? AND status = 'active' ORDER BY (expiry_date IS NULL), expiry_date, received_at`
@@ -1409,14 +1911,127 @@ export class PosService {
     const subtotal = lines.reduce<Decimal>((sum, line) => sum.plus(String(line.extended_usd)), dec(0))
     const tax = lines.reduce<Decimal>((sum, line) => sum.plus(String(line.tax_usd)), dec(0))
     const promo = this.promoFor(lines)
-    let discount = dec(promo.usd)
+    const item = this.itemDiscountFor(lines)
+    let discount = dec(promo.usd).plus(item.usd)
     if (discount.gt(subtotal)) discount = subtotal
     const internal = subtotal.minus(discount)
+    const noteEn = [item.en, promo.en].filter(Boolean).join(' · ') || null
+    const noteKm = [item.km, promo.km].filter(Boolean).join(' · ') || null
     this.db
       .prepare(
         `UPDATE orders SET subtotal_usd = ?, tax_usd = ?, discount_usd = ?, internal_usd = ?, grand_usd = ?, promo_note_en = ?, promo_note_km = ? WHERE id = ?`
       )
-      .run(fixed(subtotal, 4), fixed(tax, 4), fixed(discount, 4), fixed(internal, 4), grandUsd(fixed(internal, 4)), promo.en, promo.km, orderId)
+      .run(fixed(subtotal, 4), fixed(tax, 4), fixed(discount, 4), fixed(internal, 4), grandUsd(fixed(internal, 4)), noteEn, noteKm, orderId)
+  }
+
+  private itemDiscountFor(lines: Row[]): { usd: string; en: string | null; km: string | null } {
+    let total = dec(0)
+    const namesEn: string[] = []
+    const namesKm: string[] = []
+    for (const line of lines) {
+      const product = this.db.prepare('SELECT * FROM products WHERE id = ?').get(line.product_id) as Row | undefined
+      if (!product) continue
+      const each = unitDiscount(product)
+      if (each.lte(0)) continue
+      total = total.plus(each.mul(String(line.qty)))
+      namesEn.push(product.name_en)
+      namesKm.push(product.name_km)
+    }
+    if (total.lte(0)) return { usd: '0.0000', en: null, km: null }
+    return {
+      usd: fixed(total, 4),
+      en: `Item discount: ${namesEn.join(', ')}`,
+      km: `បញ្ចុះទំនិញ៖ ${namesKm.join(', ')}`
+    }
+  }
+
+  listPromotions(): ActionResult<PromotionRow[]> {
+    const gate = this.need('promo.manage')
+    if (!gate.ok) return gate
+    const rows = this.db.prepare('SELECT id, name_en, name_km, sku, buy_qty, save_usd, active FROM promotions ORDER BY active DESC, name_en').all() as Row[]
+    return {
+      ok: true,
+      snapshot: this.snapshot(),
+      data: rows.map((row) => ({
+        id: String(row.id),
+        nameEn: String(row.name_en),
+        nameKm: String(row.name_km),
+        sku: String(row.sku),
+        buyQty: String(row.buy_qty),
+        saveUsd: fixed(dec(row.save_usd), 2),
+        active: Number(row.active) === 1
+      }))
+    }
+  }
+
+  savePromotion(input: { id?: string; sku: string; buyQty: string; saveUsd: string; nameEn: string; nameKm: string; active?: boolean }): ActionResult {
+    const gate = this.need('promo.manage')
+    if (!gate.ok) return gate
+    const sku = input.sku.trim().toUpperCase()
+    const product = this.db.prepare('SELECT sku, name_en, name_km FROM products WHERE sku = ? AND active = 1').get(sku) as Row | undefined
+    if (!product) return { ok: false, error: 'Choose a product for this promotion' }
+    const buyQty = dec(input.buyQty || '0')
+    const saveUsd = dec(input.saveUsd || '0')
+    if (buyQty.lt(1) || !buyQty.isInteger()) return { ok: false, error: 'Buy quantity must be a whole number of 1 or more' }
+    if (saveUsd.lte(0)) return { ok: false, error: 'Save amount must be greater than 0' }
+    const nameEn = input.nameEn.trim() || `${buyQty.toFixed(0)} ${product.name_en} save $${fixed(saveUsd, 2)}`
+    const nameKm = input.nameKm.trim() || `${product.name_km} ${buyQty.toFixed(0)} បញ្ចុះ $${fixed(saveUsd, 2)}`
+    const active = input.active === false ? 0 : 1
+    const id = input.id?.trim() || randomUUID()
+    const existing = this.db.prepare('SELECT id FROM promotions WHERE id = ?').get(id) as { id: string } | undefined
+    if (existing) {
+      this.db
+        .prepare('UPDATE promotions SET name_en = ?, name_km = ?, sku = ?, buy_qty = ?, save_usd = ?, active = ? WHERE id = ?')
+        .run(nameEn, nameKm, sku, buyQty.toFixed(0), fixed(saveUsd, 4), active, id)
+    } else {
+      this.db
+        .prepare('INSERT INTO promotions (id, name_en, name_km, sku, buy_qty, save_usd, active) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(id, nameEn, nameKm, sku, buyQty.toFixed(0), fixed(saveUsd, 4), active)
+    }
+    this.audit('promo.save', 'promotion', id, { sku, buyQty: buyQty.toFixed(0), saveUsd: fixed(saveUsd, 4), active })
+    this.recomputeOpenOrders()
+    this.bump()
+    return { ok: true, snapshot: this.snapshot(), toast: existing ? 'Promotion updated' : 'Promotion saved' }
+  }
+
+  setPromotionActive(id: string, active: boolean): ActionResult {
+    const gate = this.need('promo.manage')
+    if (!gate.ok) return gate
+    const row = this.db.prepare('SELECT id FROM promotions WHERE id = ?').get(id) as { id: string } | undefined
+    if (!row) return { ok: false, error: 'Unknown promotion' }
+    this.db.prepare('UPDATE promotions SET active = ? WHERE id = ?').run(active ? 1 : 0, id)
+    this.audit('promo.active', 'promotion', id, { active })
+    this.recomputeOpenOrders()
+    this.bump()
+    return { ok: true, snapshot: this.snapshot(), toast: active ? 'Promotion is on' : 'Promotion is off' }
+  }
+
+  setItemDiscount(productId: string, kind: string, value: string): ActionResult {
+    const gate = this.need('product.discount')
+    if (!gate.ok) return gate
+    const product = this.db.prepare('SELECT * FROM products WHERE id = ? AND active = 1').get(productId) as Row | undefined
+    if (!product) return { ok: false, error: 'Unknown product' }
+    const nextKind = kind === 'percent' || kind === 'amount' ? kind : 'none'
+    const amount = dec(value || '0')
+    if (nextKind !== 'none' && amount.lte(0)) return { ok: false, error: 'Discount must be greater than 0' }
+    if (nextKind === 'percent' && amount.gt(100)) return { ok: false, error: 'Percent discount cannot be more than 100' }
+    if (nextKind === 'amount' && amount.gt(dec(product.list_price))) return { ok: false, error: 'Discount cannot be more than the selling price' }
+    const stored = nextKind === 'none' ? '0' : fixed(amount, 4)
+    this.db.prepare('UPDATE products SET discount_kind = ?, discount_value = ? WHERE id = ?').run(nextKind, stored, productId)
+    this.audit('product.discount', 'product', productId, { kind: nextKind, value: stored })
+    const open = this.db
+      .prepare(
+        `SELECT DISTINCT o.id FROM orders o JOIN order_lines l ON l.order_id = o.id
+         WHERE l.product_id = ? AND o.status IN ('open', 'tendering')`
+      )
+      .all(productId) as { id: string }[]
+    for (const order of open) this.recompute(order.id)
+    this.bump()
+    return {
+      ok: true,
+      snapshot: this.snapshot(),
+      toast: nextKind === 'none' ? 'Item discount cleared' : 'Item discount saved'
+    }
   }
 
   private promoFor(lines: Row[]): { usd: string; en: string | null; km: string | null } {
@@ -1424,23 +2039,54 @@ export class PosService {
     let total = dec(0)
     let en: string | null = null
     let km: string | null = null
+    const notesEn: string[] = []
+    const notesKm: string[] = []
     for (const promo of promos) {
       const qty = lines.filter((l) => l.sku === promo.sku).reduce<Decimal>((sum, line) => sum.plus(String(line.qty)), dec(0))
       const pairs = qty.div(promo.buy_qty).floor()
       if (pairs.gt(0)) {
         total = total.plus(pairs.mul(promo.save_usd))
-        en = promo.name_en
-        km = promo.name_km
+        notesEn.push(String(promo.name_en))
+        notesKm.push(String(promo.name_km))
       }
     }
     for (const plugin of this.promotionPlugins) {
       const extra = plugin.apply(lines.map((line) => ({ sku: line.sku, qty: line.qty, extendedUsd: line.extended_usd })))
       if (!extra) continue
       total = total.plus(extra.discountUsd)
-      en = extra.noteEn
-      km = extra.noteKm
+      notesEn.push(extra.noteEn)
+      notesKm.push(extra.noteKm)
     }
+    en = notesEn.join(' · ') || null
+    km = notesKm.join(' · ') || null
     return { usd: fixed(total, 4), en, km }
+  }
+
+  private runningPromos(): { en: string; km: string }[] {
+    const rows = this.db.prepare('SELECT name_en, name_km FROM promotions WHERE active = 1 ORDER BY name_en').all() as Row[]
+    const list = rows.map((row) => ({ en: String(row.name_en), km: String(row.name_km) }))
+    for (const plugin of this.promotionPlugins) {
+      if (plugin.noteEn || plugin.noteKm) list.push({ en: plugin.noteEn || plugin.noteKm || '', km: plugin.noteKm || plugin.noteEn || '' })
+    }
+    return list
+  }
+
+  private recomputeOpenOrders(): void {
+    const open = this.db.prepare(`SELECT id FROM orders WHERE status IN ('open', 'tendering')`).all() as { id: string }[]
+    for (const order of open) this.recompute(order.id)
+  }
+
+  private liveOrder(): OrderView | null {
+    if (this.session?.orderId) {
+      const current = this.orderView(this.session.orderId)
+      if (current) return current
+    }
+    const shift = this.db.prepare(`SELECT id FROM shifts WHERE terminal_id = ? AND status = 'open'`).get(TERMINAL_ID) as { id: string } | undefined
+    if (!shift) return null
+    const order = this.db
+      .prepare(`SELECT id FROM orders WHERE shift_id = ? AND kind = 'sale' AND status IN ('open','tendering') ORDER BY created_at DESC LIMIT 1`)
+      .get(shift.id) as { id: string } | undefined
+    return order ? this.orderView(order.id) : null
   }
 
   private ensureOrder(): Row {
@@ -1594,13 +2240,73 @@ export class PosService {
   }
 
   private parked(): Snapshot['parked'] {
-    if (!this.session?.shiftId) return []
     return (this.db
       .prepare(
-        `SELECT o.id, o.park_label, o.grand_usd, (SELECT COUNT(*) FROM order_lines l WHERE l.order_id = o.id) AS lines
-         FROM orders o WHERE o.shift_id = ? AND o.status = 'parked' ORDER BY o.created_at`
+        `SELECT o.id, o.park_label, o.grand_usd,
+          (SELECT COUNT(*) FROM order_lines l WHERE l.order_id = o.id) AS lines,
+          (SELECT GROUP_CONCAT(l.name_en, ', ') FROM order_lines l WHERE l.order_id = o.id) AS names_en,
+          (SELECT GROUP_CONCAT(l.name_km, ', ') FROM order_lines l WHERE l.order_id = o.id) AS names_km
+         FROM orders o JOIN shifts s ON s.id = o.shift_id
+         WHERE s.terminal_id = ? AND o.status = 'parked' ORDER BY o.created_at`
       )
-      .all(this.session.shiftId) as Row[]).map((r) => ({ id: r.id, label: r.park_label || 'Held', grandUsd: r.grand_usd, lines: r.lines }))
+      .all(TERMINAL_ID) as Row[]).map((r) => ({
+        id: r.id,
+        label: r.park_label || 'Held',
+        grandUsd: r.grand_usd,
+        lines: r.lines,
+        namesEn: r.names_en || '',
+        namesKm: r.names_km || ''
+      }))
+  }
+
+  private canCoverShift(): boolean {
+    return Boolean(this.session?.perms.includes('shift.view_variance'))
+  }
+
+  private refreshSessionUser(): void {
+    if (!this.session) return
+    const user = this.db.prepare('SELECT id, display_name, role_id, active FROM users WHERE id = ?').get(this.session.userId) as
+      | { id: string; display_name: string; role_id: string; active: number }
+      | undefined
+    if (!user || user.active !== 1) {
+      this.session = null
+      return
+    }
+    const perms = (
+      this.db.prepare(
+        `SELECT rp.perm FROM user_store_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = ?`
+      ).all(user.id) as { perm: string }[]
+    ).map((p) => p.perm)
+    this.session = { ...this.session, name: user.display_name, role: user.role_id, perms }
+  }
+
+  private pinTaken(pin: string, exceptId?: string): boolean {
+    const users = this.db.prepare('SELECT id, pin_hash FROM users').all() as { id: string; pin_hash: string }[]
+    return users.some((user) => user.id !== exceptId && verifyPin(pin, user.pin_hash))
+  }
+
+  private activeAdminCount(): number {
+    return (this.db.prepare(`SELECT COUNT(*) AS n FROM users WHERE role_id = 'admin' AND active = 1`).get() as { n: number }).n
+  }
+
+  private openShiftRow(): { id: string; cashier_id: string; cashier_name: string; shift_no: number | null } | undefined {
+    return this.db.prepare(
+      `SELECT s.id, s.cashier_id, u.display_name AS cashier_name, u.shift_no AS shift_no
+       FROM shifts s JOIN users u ON u.id = s.cashier_id
+       WHERE s.terminal_id = ? AND s.status = 'open' ORDER BY s.opened_at DESC`
+    ).get(TERMINAL_ID) as { id: string; cashier_id: string; cashier_name: string; shift_no: number | null } | undefined
+  }
+
+  private syncSessionShift(): void {
+    if (!this.session) return
+    const open = this.openShiftRow()
+    if (!open) this.session.shiftId = null
+    else if (open.cashier_id === this.session.userId || this.canCoverShift()) this.session.shiftId = open.id
+    else this.session.shiftId = null
+    if (!this.session.shiftId) this.session.orderId = null
+    if (!this.session.orderId) return
+    const order = this.db.prepare(`SELECT shift_id, status FROM orders WHERE id = ?`).get(this.session.orderId) as { shift_id: string; status: string } | undefined
+    if (!order || order.status === 'voided' || order.status === 'completed' || order.status === 'parked') this.session.orderId = null
   }
 
   private lowStock(): Snapshot['lowStock'] {
@@ -1630,8 +2336,16 @@ export class PosService {
   }
 
   private need(perm: string): ActionResult {
+    this.refreshSessionUser()
     if (!this.session) return { ok: false, error: 'Sign in first', code: 'AUTH' }
     if (!this.session.perms.includes(perm)) return { ok: false, error: 'Not allowed for this role', code: 'FORBIDDEN', snapshot: this.snapshot() }
+    return { ok: true, snapshot: this.snapshot() }
+  }
+
+  private requireSupplier(id: string): ActionResult {
+    if (!id) return { ok: false, error: 'Supplier is required' }
+    const row = this.db.prepare('SELECT id FROM suppliers WHERE id = ?').get(id) as { id: string } | undefined
+    if (!row) return { ok: false, error: 'Unknown supplier' }
     return { ok: true, snapshot: this.snapshot() }
   }
 
@@ -1666,7 +2380,19 @@ export class PosService {
   }
 }
 
+function unitDiscount(product: Row): Decimal {
+  const kind = String(product.discount_kind || 'none')
+  const value = dec(product.discount_value || 0)
+  const price = dec(product.list_price)
+  if (value.lte(0) || kind === 'none') return dec(0)
+  if (kind === 'percent') return price.mul(value.gt(100) ? 100 : value).div(100)
+  if (kind === 'amount') return value.gt(price) ? price : value
+  return dec(0)
+}
+
 function productRow(row: Row): ProductView {
+  const kind = row.discount_kind === 'percent' || row.discount_kind === 'amount' ? row.discount_kind : 'none'
+  const sale = dec(row.list_price).minus(unitDiscount(row))
   return {
     id: row.id,
     sku: row.sku,
@@ -1674,6 +2400,9 @@ function productRow(row: Row): ProductView {
     nameKm: row.name_km,
     category: row.category,
     unitPrice: row.list_price,
+    discountKind: kind,
+    discountValue: String(row.discount_value || '0'),
+    salePrice: fixed(sale, 4),
     priceCurrency: 'USD',
     barcode: row.barcode,
     minAge: row.min_age,
@@ -1681,8 +2410,30 @@ function productRow(row: Row): ProductView {
   }
 }
 
+function paymentLabels(method: string, currency: string): { labelKm: string; labelEn: string } {
+  if (method === 'aba') return { labelKm: 'ធនាគារ ABA', labelEn: 'ABA bank' }
+  if (method === 'cash' && currency === 'KHR') return { labelKm: 'សាច់ប្រាក់រៀល', labelEn: 'Cash KHR' }
+  if (method === 'cash') return { labelKm: 'សាច់ប្រាក់ដុល្លារ', labelEn: 'Cash USD' }
+  if (method === 'card') return { labelKm: 'កាត', labelEn: 'Card' }
+  return { labelKm: method, labelEn: method }
+}
+
 function previewFromDoc(doc: ReceiptDoc): string {
-  return [doc.storeKm, doc.storeEn, `#${doc.ticketNo}`, ...doc.lines.map((l) => `${l.qty} ${l.nameKm} ${l.total}`), doc.grand, doc.khrCash, doc.change].join('\n')
+  return [
+    doc.storeKm,
+    doc.storeEn,
+    `វិក្កយបត្រ #${doc.ticketNo}`,
+    `Ticket #${doc.ticketNo}`,
+    ...doc.lines.flatMap((l) => [`${l.qty} ${l.nameKm} ${l.total}`, `  ${l.nameEn}`]),
+    doc.promoKm,
+    doc.promoEn,
+    `សរុប ${doc.grand}`,
+    `Total ${doc.grand}`,
+    doc.khrCash,
+    ...doc.payments.flatMap((p) => [`${p.labelKm} ${p.amount}`, `${p.labelEn} ${p.amount}`]),
+    `ប្រាក់អាប់ ${doc.change}`,
+    `Change ${doc.change}`
+  ].filter(Boolean).join('\n')
 }
 
 function asciiReceipt(doc: ReceiptDoc): Uint8Array {

@@ -20,6 +20,8 @@ export interface TenderExtension {
 
 export interface PromotionExtension {
   id: string
+  noteEn?: string
+  noteKm?: string
   apply: (lines: { sku: string; qty: string; extendedUsd: string }[]) => { discountUsd: string; noteEn: string; noteKm: string } | null
 }
 

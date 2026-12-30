@@ -1,6 +1,6 @@
-export type RoleId = 'cashier' | 'inventory' | 'manager' | 'admin'
+export type RoleId = string
 export type Currency = 'USD' | 'KHR'
-export type CdpState = 'idle' | 'cart' | 'cash' | 'card' | 'khqr' | 'thanks'
+export type CdpState = 'idle' | 'cart' | 'cash' | 'card' | 'khqr' | 'aba' | 'thanks'
 export type EdcSim = 'approve' | 'decline' | 'timeout' | 'inquiry_found' | 'inquiry_absent'
 
 export interface LineView {
@@ -47,20 +47,25 @@ export interface Snapshot {
   storeNameEn: string
   storeNameKm: string
   fxRate: string
-  user: null | { id: string; name: string; role: RoleId; perms: string[] }
+  user: null | { id: string; name: string; role: RoleId; perms: string[]; shiftNo: number | null }
   shift: null | {
     id: string
     openedAt: string
+    cashierId: string
     cashierName: string
+    shiftNo: number | null
     openingFloatUsd: string
     openingFloatKhr: string
+    mustClose: boolean
   }
+  blockedShift: null | { cashierName: string; shiftNo: number | null }
   order: OrderView | null
-  parked: { id: string; label: string; grandUsd: string; lines: number }[]
+  parked: { id: string; label: string; grandUsd: string; lines: number; namesEn: string; namesKm: string }[]
   syncPending: number
   hardware: HardwareStatus
   lowStock: { sku: string; nameEn: string; qty: string }[]
   recovery: null | { paymentId: string; amountUsd: string; status: string }
+  abaWait?: null | { amountUsd: string }
 }
 
 export interface CdpSnapshot {
@@ -84,8 +89,10 @@ export interface CdpSnapshot {
   }
   card?: { amountUsd: string; phase: 'present_card' | 'processing' | 'approved' | 'declined' | 'verify'; message: string }
   khqr?: { svg: string; expiresAt: string; amount: string; currency: Currency }
+  aba?: { amount: string }
   thanks?: { change: string; changeCurrency: Currency; dwellMs: number }
   promo: { en: string; km: string }
+  promos: { en: string; km: string }[]
 }
 
 export interface ProductView {
@@ -95,6 +102,9 @@ export interface ProductView {
   nameKm: string
   category: string
   unitPrice: string
+  discountKind: 'none' | 'percent' | 'amount'
+  discountValue: string
+  salePrice: string
   priceCurrency: Currency
   barcode: string
   minAge: number | null
@@ -113,7 +123,9 @@ export interface ReceiptDoc {
   tax: string
   grand: string
   khrCash: string
-  payments: { label: string; amount: string }[]
+  promoKm: string
+  promoEn: string
+  payments: { label: string; labelKm: string; labelEn: string; amount: string }[]
   changeLabel: string
   change: string
   reprint: boolean
@@ -125,6 +137,7 @@ export interface ActionOk<T = undefined> {
   toast?: string
   code?: string
   data?: T
+  printAsk?: { orderId: string; ticketNo: number }
 }
 
 export interface ActionErr {
@@ -173,6 +186,29 @@ export interface AdminStockRow {
   reorderPoint: string
   nextExpiry: string | null
   low: boolean
+  out: boolean
+  supplierName: string
+  supplierPhone: string
+}
+
+export interface PromotionRow {
+  id: string
+  nameEn: string
+  nameKm: string
+  sku: string
+  buyQty: string
+  saveUsd: string
+  active: boolean
+}
+
+export interface SupplierRow {
+  id: string
+  name: string
+  contactName: string
+  phone: string
+  email: string
+  address: string
+  notes: string
 }
 
 export interface AdminSaleRow {
@@ -207,9 +243,12 @@ export interface AdminImportRow {
   nameKm: string
   qty: string
   unitCostUsd: string
+  sellPriceUsd: string
   costUsd: string
   expiry: string | null
   receivedBy: string
+  supplierName: string
+  supplierPhone: string
 }
 
 export interface AdminImportReport {
@@ -217,4 +256,66 @@ export interface AdminImportReport {
   qty: string
   costUsd: string
   rows: AdminImportRow[]
+}
+
+export interface AdminShiftRow {
+  id: string
+  cashier: string
+  shiftNo: number | null
+  status: string
+  openedAt: string
+  closedAt: string | null
+  openingUsd: string
+  openingKhr: string
+  countedUsd: string | null
+  countedKhr: string | null
+  expectedUsd: string | null
+  expectedKhr: string | null
+  varianceUsd: string | null
+  varianceKhr: string | null
+}
+
+export interface AdminShiftReport {
+  openCount: number
+  closedCount: number
+  rows: AdminShiftRow[]
+}
+
+export interface StockChangeRow {
+  id: string
+  at: string
+  sku: string
+  nameEn: string
+  nameKm: string
+  kind: string
+  qty: string
+  by: string
+}
+
+export interface StaffUserRow {
+  id: string
+  name: string
+  role: string
+  roleName: string
+  shiftNo: number | null
+  active: boolean
+}
+
+export interface RoleRow {
+  id: string
+  name: string
+  builtin: boolean
+  perms: string[]
+}
+
+export interface PermOption {
+  id: string
+  labelEn: string
+  labelKm: string
+}
+
+export interface StaffAdminData {
+  users: StaffUserRow[]
+  roles: RoleRow[]
+  perms: PermOption[]
 }

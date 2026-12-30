@@ -1,4 +1,4 @@
-import type { ActionResult, AdminImportReport, AdminSalesReport, AdminStockRow, CdpSnapshot, ProductView, RecentOrder, Snapshot, XReport } from '@sleuk/shared/types.ts'
+import type { ActionResult, AdminImportReport, AdminSalesReport, AdminShiftReport, AdminStockRow, CdpSnapshot, ProductView, PromotionRow, RecentOrder, Snapshot, StaffAdminData, StockChangeRow, SupplierRow, XReport } from '@sleuk/shared/types.ts'
 
 const TOKEN_KEY = 'sleuk.token'
 
@@ -36,7 +36,10 @@ export interface ExtensionCatalog {
 
 export const api = {
   extensions: () => request<ExtensionCatalog>('/api/extensions'),
-  cdp: () => request<CdpSnapshot>('/api/cdp'),
+  cdp: async () => {
+    const res = await fetch('/api/cdp')
+    return (await res.json()) as CdpSnapshot
+  },
   login: (pin: string) => request<ActionResult & { token?: string }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ pin }) }),
   logout: () => request<ActionResult>('/api/auth/logout', { method: 'POST', body: '{}' }),
   snapshot: () => request<{ ok: true; snapshot: Snapshot }>('/api/snapshot'),
@@ -61,8 +64,8 @@ export const api = {
     ),
   tender: (id: string, body: Record<string, string>) =>
     request<ActionResult>(`/api/tenders/${id}`, { method: 'POST', body: JSON.stringify({ ...body, idempotencyKey: crypto.randomUUID() }) }),
-  cancelQr: () => request<ActionResult>('/api/khqr/cancel', { method: 'POST', body: '{}' }),
-  assertQr: () => request<ActionResult>('/api/khqr/assert', { method: 'POST', body: '{}' }),
+  abaConfirm: () => request<ActionResult>('/api/aba/confirm', { method: 'POST', body: '{}' }),
+  abaCancel: () => request<ActionResult>('/api/aba/cancel', { method: 'POST', body: '{}' }),
   inquiry: (paymentId: string) => request<ActionResult>('/api/card/inquiry', { method: 'POST', body: JSON.stringify({ paymentId }) }),
   resolve: (body: { paymentId: string; rrn: string; auth: string; brand: string }) =>
     request<ActionResult>('/api/card/resolve', { method: 'POST', body: JSON.stringify(body) }),
@@ -70,12 +73,55 @@ export const api = {
   adminStock: () => request<ActionResult<AdminStockRow[]>>('/api/admin/stock'),
   adminSales: () => request<ActionResult<AdminSalesReport>>('/api/admin/sales'),
   adminImports: () => request<ActionResult<AdminImportReport>>('/api/admin/imports'),
+  adminShifts: () => request<ActionResult<AdminShiftReport>>('/api/admin/shifts'),
+  adminStaff: () => request<ActionResult<StaffAdminData>>('/api/admin/staff'),
+  saveUser: (body: { id?: string; name: string; pin?: string; role: string; shiftNo?: string; active?: boolean }) =>
+    request<ActionResult>('/api/admin/users', { method: 'POST', body: JSON.stringify(body) }),
+  saveRole: (body: { id?: string; name: string; perms: string[] }) =>
+    request<ActionResult>('/api/admin/roles', { method: 'POST', body: JSON.stringify(body) }),
+  printReceipt: (orderId: string) => request<ActionResult>('/api/receipt/print', { method: 'POST', body: JSON.stringify({ orderId }) }),
+  uploadPhoto: (productId: string, mime: string, dataBase64: string) =>
+    request<ActionResult>('/api/stock/photo', { method: 'POST', body: JSON.stringify({ productId, mime, dataBase64 }) }),
+  photoBlob: async (productId: string) => {
+    const headers = new Headers()
+    const token = getToken()
+    if (token) headers.set('Authorization', `Bearer ${token}`)
+    const res = await fetch(`/api/stock/photo/${productId}`, { headers })
+    if (!res.ok) return null
+    return URL.createObjectURL(await res.blob())
+  },
+  exportFile: async (kind: 'products' | 'outofstock', format: 'csv' | 'xls') => {
+    const headers = new Headers()
+    const token = getToken()
+    if (token) headers.set('Authorization', `Bearer ${token}`)
+    const res = await fetch(`/api/admin/export?kind=${kind}&format=${format}`, { headers })
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({ error: 'Export failed' }))) as { error?: string }
+      return { ok: false as const, error: body.error || 'Export failed' }
+    }
+    const blob = await res.blob()
+    const slug = kind === 'outofstock' ? 'out-of-stock' : 'products'
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `sleuk-${slug}.${format === 'xls' ? 'xlsx' : format}`
+    link.click()
+    URL.revokeObjectURL(url)
+    return { ok: true as const }
+  },
   recent: () => request<{ ok: true; orders: RecentOrder[] }>('/api/orders/recent'),
   refund: (id: string) => request<ActionResult>(`/api/orders/${id}/refund`, { method: 'POST', body: '{}' }),
   stock: () => request<{ ok: boolean; rows?: Record<string, string | number | null>[]; error?: string }>('/api/stock'),
+  stockChanges: () => request<ActionResult<StockChangeRow[]>>('/api/stock/changes'),
+  suppliers: () => request<ActionResult<SupplierRow[]>>('/api/stock/suppliers'),
+  saveSupplier: (body: Record<string, string>) => request<ActionResult>('/api/stock/suppliers', { method: 'POST', body: JSON.stringify(body) }),
   receive: (body: Record<string, string>) => request<ActionResult>('/api/stock/receive', { method: 'POST', body: JSON.stringify(body) }),
-  addProduct: (body: Record<string, string>) => request<ActionResult>('/api/stock/product', { method: 'POST', body: JSON.stringify(body) }),
+  addProduct: (body: Record<string, string>) => request<ActionResult<{ id: string }>>('/api/stock/product', { method: 'POST', body: JSON.stringify(body) }),
   writeOff: (body: Record<string, string>) => request<ActionResult>('/api/stock/writeoff', { method: 'POST', body: JSON.stringify(body) }),
+  setDiscount: (productId: string, kind: string, value: string) => request<ActionResult>('/api/stock/discount', { method: 'POST', body: JSON.stringify({ productId, kind, value }) }),
+  promotions: () => request<ActionResult<PromotionRow[]>>('/api/promotions'),
+  savePromotion: (body: Record<string, string | boolean>) => request<ActionResult>('/api/promotions', { method: 'POST', body: JSON.stringify(body) }),
+  setPromotionActive: (id: string, active: boolean) => request<ActionResult>('/api/promotions/active', { method: 'POST', body: JSON.stringify({ id, active }) }),
   count: (productId: string, counted: string) => request<ActionResult>('/api/stock/count', { method: 'POST', body: JSON.stringify({ productId, counted }) }),
   label: (productId: string) => request<ActionResult>('/api/labels', { method: 'POST', body: JSON.stringify({ productId, copies: 1 }) }),
   sim: (sim: string) => request<ActionResult>('/api/edc/sim', { method: 'POST', body: JSON.stringify({ sim }) })

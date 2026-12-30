@@ -5,7 +5,6 @@ import { api } from './api'
 
 export function Customer() {
   const [cdp, setCdp] = useState<CdpSnapshot | null>(null)
-  const [left, setLeft] = useState(0)
 
   useEffect(() => {
     let alive = true
@@ -25,19 +24,22 @@ export function Customer() {
     }
   }, [])
 
-  useEffect(() => {
-    if (!cdp?.khqr) return
-    const tick = () => setLeft(Math.max(0, Math.ceil((Date.parse(cdp.khqr!.expiresAt) - Date.now()) / 1000)))
-    tick()
-    const timer = setInterval(tick, 250)
-    return () => clearInterval(timer)
-  }, [cdp?.khqr?.expiresAt])
-
   if (!cdp || cdp.state === 'idle') {
     return (
       <main className="customer customer-idle">
         <img className="customer-logo" src="/logo.jpg" alt="Sleuk Morn Coffee" />
         <p>សូមស្វាគមន៍ · Welcome</p>
+        {cdp?.promos?.length ? (
+          <div className="promo-board">
+            <span>ប្រូម៉ូសិន · Promotion</span>
+            {cdp.promos.map((promo) => (
+              <div key={`${promo.km}-${promo.en}`}>
+                <b>{promo.km}</b>
+                <small>{promo.en}</small>
+              </div>
+            ))}
+          </div>
+        ) : null}
       </main>
     )
   }
@@ -68,7 +70,7 @@ export function Customer() {
             </ul>
             {cdp.promoNote ? (
               <aside className="promo-float">
-                <span>Promotion</span>
+                <span>ប្រូម៉ូសិន · Promotion</span>
                 <b>{cdp.promoNote.km}</b>
                 <small>{cdp.promoNote.en}</small>
                 {cdp.discountUsd ? <em>−{formatUsd(cdp.discountUsd)}</em> : null}
@@ -107,12 +109,45 @@ export function Customer() {
     )
   }
 
-  if (cdp.state === 'khqr' && cdp.khqr) {
+  if (cdp.state === 'aba' && cdp.aba) {
     return (
-      <main className="customer customer-idle">
-        <div className="qr" dangerouslySetInnerHTML={{ __html: cdp.khqr.svg }} />
-        <div className="amount">{formatUsd(cdp.khqr.amount)}</div>
-        <p>{left}s</p>
+      <main className="customer customer-sale">
+        <header className="customer-head">
+          <div className="customer-brand">
+            <img src="/logo.jpg" alt="Sleuk Morn Coffee" />
+            <strong>Your items</strong>
+          </div>
+          <span>{cdp.lines.length} {cdp.lines.length === 1 ? 'item' : 'items'}</span>
+        </header>
+        <section className="customer-body">
+          <div className="customer-items">
+            <ul>
+              {cdp.lines.map((line, i) => (
+                <li key={`${line.nameEn}-${i}`}>
+                  <span className="customer-qty">{line.qty}</span>
+                  <span className="customer-name">
+                    <b>{line.nameKm}</b>
+                    <small>{line.nameEn}</small>
+                  </span>
+                  <span className="customer-price">{formatUsd(line.lineUsd)}</span>
+                </li>
+              ))}
+            </ul>
+            {cdp.promoNote ? (
+              <aside className="promo-float">
+                <span>ប្រូម៉ូសិន · Promotion</span>
+                <b>{cdp.promoNote.km}</b>
+                <small>{cdp.promoNote.en}</small>
+                {cdp.discountUsd ? <em>−{formatUsd(cdp.discountUsd)}</em> : null}
+              </aside>
+            ) : null}
+          </div>
+          <aside className="customer-total">
+            <p>Scan ABA KHQR</p>
+            <p>ស្កេន KHQR ABA</p>
+            <div className="amount">{formatUsd(cdp.aba.amount)}</div>
+          </aside>
+        </section>
       </main>
     )
   }

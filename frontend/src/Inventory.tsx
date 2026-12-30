@@ -1,0 +1,388 @@
+import { useEffect, useState } from 'react'
+import type { StockChangeRow, SupplierRow } from '@sleuk/shared/types.ts'
+import { api } from './api'
+import { BarChart } from './Charts'
+
+type Lang = 'en' | 'km'
+type StockRow = {
+  id: string
+  sku: string
+  nameEn: string
+  nameKm: string
+  onHand: string
+  reorderPoint: string
+  price: string
+  discountKind: string
+  discountValue: string
+  supplierId: string
+  supplierName: string
+  supplierPhone: string
+  hasPhoto: boolean
+}
+
+function readPhoto(file: File): Promise<{ mime: string; dataBase64: string }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve({ mime: file.type || 'image/jpeg', dataBase64: String(reader.result || '') })
+    reader.onerror = () => reject(new Error('Could not read photo'))
+    reader.readAsDataURL(file)
+  })
+}
+
+const emptyReceive = { productId: '', qty: '', cost: '', price: '', expiry: '', supplierId: '' }
+const emptyItem = { sku: '', nameEn: '', nameKm: '', category: 'Grocery', price: '', barcode: '', qty: '', cost: '', expiry: '', supplierId: '' }
+const emptySupplier = { id: '', name: '', contactName: '', phone: '', email: '', address: '', notes: '' }
+
+function when(value: string): string {
+  return value ? value.replace('T', ' ').slice(0, 16) : ''
+}
+
+function kindLabel(kind: string, lang: Lang): string {
+  const labels: Record<string, [string, string]> = {
+    grn: ['Added', 'បន្ថែម'],
+    damage: ['Damage', 'ខូច'],
+    shrink: ['Shrink', 'បាត់'],
+    expiry_writeoff: ['Expired', 'ផុតកំណត់'],
+    cycle_count_adj: ['Count adjust', 'កែចំនួនរាប់']
+  }
+  const pair = labels[kind] || [kind, kind]
+  return lang === 'km' ? pair[1] : pair[0]
+}
+
+export function InventoryPanel({ lang, padded = false, onChanged, perms = [] }: { lang: Lang; padded?: boolean; onChanged?: () => void; perms?: string[] }) {
+  const [stock, setStock] = useState<StockRow[]>([])
+  const [changes, setChanges] = useState<StockChangeRow[]>([])
+  const [suppliers, setSuppliers] = useState<SupplierRow[]>([])
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [receive, setReceive] = useState(emptyReceive)
+  const [item, setItem] = useState(emptyItem)
+  const [supplier, setSupplier] = useState(emptySupplier)
+  const [discounts, setDiscounts] = useState<Record<string, { kind: string; value: string }>>({})
+  const [photos, setPhotos] = useState<Record<string, string>>({})
+  const [newPhoto, setNewPhoto] = useState<File | null>(null)
+  const t = (en: string, km: string) => (lang === 'km' ? km : en)
+
+  const load = () => {
+    void api.stock().then((res) => {
+      if (!res.ok || !res.rows) {
+        setError(res.error || 'No stock')
+        return
+      }
+      const next = res.rows.map((row) => ({
+        id: String(row.id),
+        sku: String(row.sku),
+        nameEn: String(row.name_en),
+        nameKm: String(row.name_km),
+        onHand: String(row.on_hand),
+        reorderPoint: String(row.reorder_point ?? '0'),
+        price: String(row.list_price ?? ''),
+        discountKind: String(row.discount_kind || 'none'),
+        discountValue: String(row.discount_value || '0'),
+        supplierId: String(row.supplier_id ?? ''),
+        supplierName: String(row.supplier_name ?? ''),
+        supplierPhone: String(row.supplier_phone ?? ''),
+        hasPhoto: Boolean(row.photo_file)
+      }))
+      setStock(next)
+      setDiscounts(Object.fromEntries(next.map((row) => [row.id, { kind: row.discountKind, value: row.discountKind === 'none' ? '' : String(Number(row.discountValue)) }])))
+      void Promise.all(next.filter((row) => row.hasPhoto).map(async (row) => [row.id, await api.photoBlob(row.id)] as const)).then((pairs) => {
+        setPhotos(Object.fromEntries(pairs.filter((pair) => pair[1]).map((pair) => [pair[0], pair[1] as string])))
+      })
+      onChanged?.()
+    })
+    void api.stockChanges().then((res) => {
+      if (res.ok && res.data) setChanges(res.data)
+      else if (!res.ok) setError(res.error)
+    })
+    void api.suppliers().then((res) => {
+      if (res.ok && res.data) setSuppliers(res.data)
+      else if (!res.ok) setError(res.error)
+    })
+  }
+
+  useEffect(() => { load() }, [])
+
+  return (
+    <section className={padded ? 'admin' : undefined}>
+      <h1>{t('Inventory', 'ស្តុក')}</h1>
+      {error ? <p className="hint">{error}</p> : null}
+      {notice ? <p className="hint">{notice}</p> : null}
+      {stock.some((row) => Number(row.onHand) <= 0) ? (
+        <div className="stock-alert">
+          <b>{t('Out of stock', 'អស់ស្តុក')}</b>
+          <span>{stock.filter((row) => Number(row.onHand) <= 0).map((row) => (lang === 'km' ? row.nameKm : row.nameEn)).join(', ')}</span>
+        </div>
+      ) : null}
+      <BarChart
+        title={t('On hand by item', 'ស្តុកតាមទំនិញ')}
+        points={stock.map((row) => ({
+          id: row.id,
+          label: lang === 'km' ? row.nameKm : row.nameEn,
+          value: Number(row.onHand),
+          color: Number(row.onHand) <= 0 ? '#9d3b32' : Number(row.onHand) <= Number(row.reorderPoint) ? '#c9842a' : '#1c6b45'
+        }))}
+        empty={t('No stock', 'គ្មានស្តុក')}
+        hoverHint={t('On hand', 'នៅសល់')}
+      />
+      <form
+        className="admin-form"
+        onSubmit={async (event) => {
+          event.preventDefault()
+          const result = await api.receive(receive)
+          setNotice(result.ok ? result.toast || 'Stock received' : result.error)
+          if (result.ok) {
+            setReceive(emptyReceive)
+            load()
+          }
+        }}
+      >
+        <h2>{t('Add stock', 'បន្ថែមស្តុក')}</h2>
+        <label>{t('Item', 'ទំនិញ')}
+          <select
+            value={receive.productId}
+            onChange={(e) => {
+              const productId = e.target.value
+              const row = stock.find((item) => item.id === productId)
+              setReceive({ ...receive, productId, price: row?.price || '', supplierId: row?.supplierId || receive.supplierId })
+            }}
+            required
+          >
+            <option value="">{t('Choose item', 'ជ្រើសទំនិញ')}</option>
+            {stock.map((row) => <option key={row.id} value={row.id}>{row.sku} · {lang === 'km' ? row.nameKm : row.nameEn}</option>)}
+          </select>
+        </label>
+        <label>{t('Quantity', 'ចំនួន')}<input value={receive.qty} onChange={(e) => setReceive({ ...receive, qty: e.target.value })} required /></label>
+        <label>{t('Selling price', 'តម្លៃលក់')}<input value={receive.price} onChange={(e) => setReceive({ ...receive, price: e.target.value })} required /></label>
+        <label>{t('Unit cost', 'ថ្លៃដើម')}<input value={receive.cost} onChange={(e) => setReceive({ ...receive, cost: e.target.value })} /></label>
+        <label>{t('Expiry', 'ផុតកំណត់')}<input type="date" value={receive.expiry} onChange={(e) => setReceive({ ...receive, expiry: e.target.value })} /></label>
+        <label>{t('Supplier', 'អ្នកផ្គត់ផ្គង់')}
+          <select value={receive.supplierId} onChange={(e) => setReceive({ ...receive, supplierId: e.target.value })} required>
+            <option value="">{t('Choose supplier', 'ជ្រើសអ្នកផ្គត់ផ្គង់')}</option>
+            {suppliers.map((row) => <option key={row.id} value={row.id}>{row.name} · {row.phone || row.email}</option>)}
+          </select>
+        </label>
+        <p className="hint">{t('Lot no. is automatic.', 'លេខឡូត៍ស្វ័យប្រវត្តិ។')}</p>
+        <button type="submit">{t('Add stock', 'បន្ថែមស្តុក')}</button>
+      </form>
+      <form
+        className="admin-form"
+        onSubmit={async (event) => {
+          event.preventDefault()
+          const result = await api.addProduct(item)
+          if (result.ok && newPhoto && result.data && typeof result.data === 'object' && 'id' in result.data) {
+            const photo = await readPhoto(newPhoto)
+            const uploaded = await api.uploadPhoto(String(result.data.id), photo.mime, photo.dataBase64)
+            setNotice(uploaded.ok ? 'Item added with photo' : uploaded.error)
+          } else {
+            setNotice(result.ok ? result.toast || 'Item added' : result.error)
+          }
+          if (result.ok) {
+            setItem(emptyItem)
+            setNewPhoto(null)
+            load()
+          }
+        }}
+      >
+        <h2>{t('Add new item', 'បន្ថែមទំនិញថ្មី')}</h2>
+        <label>SKU<input value={item.sku} onChange={(e) => setItem({ ...item, sku: e.target.value })} required /></label>
+        <label>{t('Name', 'ឈ្មោះ')}<input value={item.nameEn} onChange={(e) => setItem({ ...item, nameEn: e.target.value })} required /></label>
+        <label>{t('Khmer name', 'ឈ្មោះខ្មែរ')}<input value={item.nameKm} onChange={(e) => setItem({ ...item, nameKm: e.target.value })} /></label>
+        <label>{t('Category', 'ប្រភេទ')}<input value={item.category} onChange={(e) => setItem({ ...item, category: e.target.value })} /></label>
+        <label>{t('Price', 'តម្លៃ')}<input value={item.price} onChange={(e) => setItem({ ...item, price: e.target.value })} required /></label>
+        <label>{t('Barcode', 'បាកូដ')}<input value={item.barcode} onChange={(e) => setItem({ ...item, barcode: e.target.value })} /></label>
+        <label>{t('Opening qty', 'ចំនួនដើម')}<input value={item.qty} onChange={(e) => setItem({ ...item, qty: e.target.value })} /></label>
+        <label>{t('Unit cost', 'ថ្លៃដើម')}<input value={item.cost} onChange={(e) => setItem({ ...item, cost: e.target.value })} /></label>
+        <label>{t('Expiry', 'ផុតកំណត់')}<input type="date" value={item.expiry} onChange={(e) => setItem({ ...item, expiry: e.target.value })} /></label>
+        <label>{t('Supplier', 'អ្នកផ្គត់ផ្គង់')}
+          <select value={item.supplierId} onChange={(e) => setItem({ ...item, supplierId: e.target.value })} required>
+            <option value="">{t('Choose supplier', 'ជ្រើសអ្នកផ្គត់ផ្គង់')}</option>
+            {suppliers.map((row) => <option key={row.id} value={row.id}>{row.name} · {row.phone || row.email}</option>)}
+          </select>
+        </label>
+        <label>{t('Product photo', 'រូបទំនិញ')}<input type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => setNewPhoto(e.target.files?.[0] || null)} /></label>
+        <p className="hint">{t('Lot no. is automatic.', 'លេខឡូត៍ស្វ័យប្រវត្តិ។')}</p>
+        <button type="submit">{t('Add item', 'បន្ថែមទំនិញ')}</button>
+      </form>
+      <form
+        className="admin-form"
+        onSubmit={async (event) => {
+          event.preventDefault()
+          const result = await api.saveSupplier(supplier)
+          setNotice(result.ok ? result.toast || 'Supplier saved' : result.error)
+          if (result.ok) {
+            setSupplier(emptySupplier)
+            load()
+          }
+        }}
+      >
+        <h2>{t('Suppliers', 'អ្នកផ្គត់ផ្គង់')}</h2>
+        <label>{t('Supplier name', 'ឈ្មោះអ្នកផ្គត់ផ្គង់')}<input value={supplier.name} onChange={(e) => setSupplier({ ...supplier, name: e.target.value })} required /></label>
+        <label>{t('Contact person', 'អ្នកទំនាក់ទំនង')}<input value={supplier.contactName} onChange={(e) => setSupplier({ ...supplier, contactName: e.target.value })} /></label>
+        <label>{t('Phone', 'ទូរស័ព្ទ')}<input value={supplier.phone} onChange={(e) => setSupplier({ ...supplier, phone: e.target.value })} /></label>
+        <label>{t('Email', 'អ៊ីមែល')}<input value={supplier.email} onChange={(e) => setSupplier({ ...supplier, email: e.target.value })} /></label>
+        <label>{t('Address', 'អាសយដ្ឋាន')}<input value={supplier.address} onChange={(e) => setSupplier({ ...supplier, address: e.target.value })} /></label>
+        <label>{t('Notes', 'កំណត់ចំណាំ')}<input value={supplier.notes} onChange={(e) => setSupplier({ ...supplier, notes: e.target.value })} /></label>
+        <button type="submit">{supplier.id ? t('Update supplier', 'កែអ្នកផ្គត់ផ្គង់') : t('Save supplier', 'រក្សាទុកអ្នកផ្គត់ផ្គង់')}</button>
+      </form>
+      <div className="table-scroll">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>{t('Supplier', 'អ្នកផ្គត់ផ្គង់')}</th>
+              <th>{t('Contact', 'ទំនាក់ទំនង')}</th>
+              <th>{t('Phone', 'ទូរស័ព្ទ')}</th>
+              <th>{t('Email', 'អ៊ីមែល')}</th>
+              <th>{t('Address', 'អាសយដ្ឋាន')}</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {suppliers.map((row) => (
+              <tr key={row.id}>
+                <td data-label={t('Supplier', 'អ្នកផ្គត់ផ្គង់')}>{row.name}</td>
+                <td data-label={t('Contact', 'ទំនាក់ទំនង')}>{row.contactName || '—'}</td>
+                <td data-label={t('Phone', 'ទូរស័ព្ទ')}>{row.phone || '—'}</td>
+                <td data-label={t('Email', 'អ៊ីមែល')}>{row.email || '—'}</td>
+                <td data-label={t('Address', 'អាសយដ្ឋាន')}>{row.address || '—'}</td>
+                <td data-label="">
+                  <button type="button" onClick={() => setSupplier({
+                    id: row.id,
+                    name: row.name,
+                    contactName: row.contactName,
+                    phone: row.phone,
+                    email: row.email,
+                    address: row.address,
+                    notes: row.notes
+                  })}>{t('Edit', 'កែ')}</button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="table-scroll">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>{t('Photo', 'រូប')}</th>
+              <th>SKU</th>
+              <th>{t('Item', 'ទំនិញ')}</th>
+              <th>{t('On hand', 'នៅសល់')}</th>
+              <th>{t('Selling price', 'តម្លៃលក់')}</th>
+              {perms.includes('product.discount') ? <th>{t('Discount', 'បញ្ចុះ')}</th> : null}
+              <th>{t('Supplier', 'អ្នកផ្គត់ផ្គង់')}</th>
+              <th>{t('Phone', 'ទូរស័ព្ទ')}</th>
+              {perms.includes('stock.writeoff') ? <th>{t('Write off', 'កាត់ស្តុក')}</th> : null}
+              {perms.includes('stock.count') ? <th>{t('Count', 'រាប់')}</th> : null}
+            </tr>
+          </thead>
+          <tbody>
+            {stock.map((row) => (
+              <tr key={row.id} className={Number(row.onHand) <= 0 ? 'out' : Number(row.onHand) <= Number(row.reorderPoint) ? 'low' : ''}>
+                <td data-label={t('Photo', 'រូប')}>
+                  <div className="photo-edit">
+                    {photos[row.id] ? <img src={photos[row.id]} alt="" /> : <span>{t('No photo', 'គ្មានរូប')}</span>}
+                    {perms.includes('stock.grn') ? (
+                      <label>
+                        {t('Upload', 'បញ្ចូល')}
+                        <input type="file" accept="image/jpeg,image/png,image/webp" onChange={async (e) => {
+                          const file = e.target.files?.[0]
+                          e.target.value = ''
+                          if (!file) return
+                          const photo = await readPhoto(file)
+                          const result = await api.uploadPhoto(row.id, photo.mime, photo.dataBase64)
+                          setNotice(result.ok ? result.toast || 'Photo saved' : result.error)
+                          if (result.ok) load()
+                        }} />
+                      </label>
+                    ) : null}
+                  </div>
+                </td>
+                <td data-label="SKU">{row.sku}</td>
+                <td data-label={t('Item', 'ទំនិញ')}>{lang === 'km' ? row.nameKm : row.nameEn}</td>
+                <td data-label={t('On hand', 'នៅសល់')}>{row.onHand}</td>
+                <td data-label={t('Selling price', 'តម្លៃលក់')}>{row.price}</td>
+                {perms.includes('product.discount') ? (
+                  <td data-label={t('Discount', 'បញ្ចុះ')}>
+                    <div className="discount-edit">
+                      <select
+                        value={discounts[row.id]?.kind || 'none'}
+                        onChange={(e) => setDiscounts((prev) => ({ ...prev, [row.id]: { kind: e.target.value, value: prev[row.id]?.value || '' } }))}
+                      >
+                        <option value="none">{t('None', 'គ្មាន')}</option>
+                        <option value="percent">{t('Percent', 'ភាគរយ')}</option>
+                        <option value="amount">{t('USD off', 'ដុល្លារបញ្ចុះ')}</option>
+                      </select>
+                      <input
+                        value={discounts[row.id]?.value || ''}
+                        placeholder={discounts[row.id]?.kind === 'percent' ? '%' : '$'}
+                        disabled={(discounts[row.id]?.kind || 'none') === 'none'}
+                        onChange={(e) => setDiscounts((prev) => ({ ...prev, [row.id]: { kind: prev[row.id]?.kind || 'none', value: e.target.value } }))}
+                      />
+                      <button onClick={async () => {
+                        const draft = discounts[row.id] || { kind: 'none', value: '0' }
+                        const result = await api.setDiscount(row.id, draft.kind, draft.kind === 'none' ? '0' : draft.value)
+                        setNotice(result.ok ? result.toast || 'Discount saved' : result.error)
+                        if (result.ok) load()
+                      }}>{t('Save', 'រក្សាទុក')}</button>
+                    </div>
+                  </td>
+                ) : null}
+                <td data-label={t('Supplier', 'អ្នកផ្គត់ផ្គង់')}>{row.supplierName || '—'}</td>
+                <td data-label={t('Phone', 'ទូរស័ព្ទ')}>{row.supplierPhone || '—'}</td>
+                {perms.includes('stock.writeoff') ? (
+                  <td data-label="">
+                    <button onClick={async () => {
+                      const result = await api.writeOff({ productId: row.id, qty: '1', reason: 'damage' })
+                      setNotice(result.ok ? 'Written off 1' : result.error)
+                      if (result.ok) load()
+                    }}>{t('Damage 1', 'ខូច 1')}</button>
+                  </td>
+                ) : null}
+                {perms.includes('stock.count') ? (
+                  <td data-label="">
+                    <button onClick={async () => {
+                      const counted = window.prompt(t('Counted quantity', 'ចំនួនរាប់'), row.onHand)
+                      if (counted == null) return
+                      const result = await api.count(row.id, counted)
+                      setNotice(result.ok ? 'Count posted' : result.error)
+                      if (result.ok) load()
+                    }}>{t('Count', 'រាប់')}</button>
+                  </td>
+                ) : null}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <h2>{t('Stock history', 'ប្រវត្តិស្តុក')}</h2>
+      <div className="table-scroll">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>{t('When', 'ពេល')}</th>
+              <th>SKU</th>
+              <th>{t('Item', 'ទំនិញ')}</th>
+              <th>{t('Change', 'ការផ្លាស់ប្តូរ')}</th>
+              <th>{t('Qty', 'ចំនួន')}</th>
+              <th>{t('By', 'ដោយ')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {changes.map((row) => (
+              <tr key={row.id}>
+                <td data-label={t('When', 'ពេល')}>{when(row.at)}</td>
+                <td data-label="SKU">{row.sku}</td>
+                <td data-label={t('Item', 'ទំនិញ')}>{lang === 'km' ? row.nameKm : row.nameEn}</td>
+                <td data-label={t('Change', 'ការផ្លាស់ប្តូរ')}>{kindLabel(row.kind, lang)}</td>
+                <td data-label={t('Qty', 'ចំនួន')}>{row.qty}</td>
+                <td data-label={t('By', 'ដោយ')}>{row.by || '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )
+}
