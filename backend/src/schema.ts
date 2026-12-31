@@ -271,7 +271,7 @@ const PERMS: Record<string, string[]> = {
     'cart.park',
     'tender.cash',
     'tender.card_manual',
-    'tender.khqr',
+    'tender.aba',
     'shift.open',
     'shift.close'
   ],
@@ -283,7 +283,7 @@ const PERMS: Record<string, string[]> = {
     'tender.cash',
     'tender.card_manual',
     'tender.card_edc',
-    'tender.khqr',
+    'tender.aba',
     'tender.khqr_assert',
     'shift.open',
     'shift.close',
@@ -360,7 +360,7 @@ export const PERM_OPTIONS: { id: string; labelEn: string; labelKm: string }[] = 
   { id: 'tender.cash', labelEn: 'Cash pay', labelKm: 'បង់សាច់ប្រាក់' },
   { id: 'tender.card_manual', labelEn: 'Card slip', labelKm: 'ប័ណ្ណកាត' },
   { id: 'tender.card_edc', labelEn: 'Card terminal', labelKm: 'ម៉ាស៊ីនកាត' },
-  { id: 'tender.khqr', labelEn: 'ABA pay', labelKm: 'បង់ ABA' },
+  { id: 'tender.aba', labelEn: 'ABA pay', labelKm: 'បង់ ABA' },
   { id: 'tender.khqr_assert', labelEn: 'Confirm ABA', labelKm: 'បញ្ជាក់ ABA' },
   { id: 'shift.open', labelEn: 'Open shift', labelKm: 'បើកវេន' },
   { id: 'shift.close', labelEn: 'Close shift', labelKm: 'បិទវេន' },
@@ -378,6 +378,15 @@ export const PERM_OPTIONS: { id: string; labelEn: string; labelKm: string }[] = 
   { id: 'report.admin', labelEn: 'Reports', labelKm: 'របាយការណ៍' },
   { id: 'report.export', labelEn: 'Export', labelKm: 'នាំចេញ' }
 ]
+
+function migrateAbaPermissions(db: Sql): void {
+  db.prepare('INSERT OR IGNORE INTO permissions (perm) VALUES (?)').run('tender.aba')
+  db.exec(
+    `INSERT OR IGNORE INTO role_permissions (role_id, perm)
+     SELECT role_id, 'tender.aba' FROM role_permissions WHERE perm = 'tender.khqr'`
+  )
+  db.exec(`DELETE FROM role_permissions WHERE perm = 'tender.khqr'`)
+}
 
 function ensurePermissions(db: Sql): void {
   const roles = rolePermissions()
@@ -437,6 +446,7 @@ export function migrate(db: Sql): void {
   const row = db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }
   if (row.n === 0) seed(db)
   ensurePermissions(db)
+  migrateAbaPermissions(db)
   ensureRoleLogins(db, !hadUsername)
   ensureSuppliers(db)
   ensurePromotions(db)

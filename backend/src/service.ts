@@ -718,7 +718,7 @@ export class PosService {
   startAba(_idempotencyKey: string): ActionResult {
     const gate = this.needSale()
     if (!gate.ok) return gate
-    const perm = this.need('tender.khqr')
+    const perm = this.need('tender.aba')
     if (!perm.ok) return perm
     const order = this.currentOrder()
     if (!order) return { ok: false, error: 'No sale' }
@@ -726,11 +726,11 @@ export class PosService {
     if (dec(due).lte(0)) return { ok: false, error: 'Nothing due' }
     this.abaWait = { amount: dec(due).toFixed(2), orderId: order.id }
     this.bump()
-    return { ok: true, snapshot: this.snapshot(), toast: 'Ask the customer to scan the ABA KHQR stand' }
+    return { ok: true, snapshot: this.snapshot(), toast: 'Ask the customer to scan the QR on the desk' }
   }
 
   cancelKhqr(): ActionResult {
-    const gate = this.need('tender.khqr')
+    const gate = this.need('tender.aba')
     if (!gate.ok) return gate
     this.abaWait = null
     this.khqr = null
@@ -739,7 +739,7 @@ export class PosService {
   }
 
   assertKhqr(): ActionResult {
-    const gate = this.need('tender.khqr')
+    const gate = this.need('tender.aba')
     if (!gate.ok) return gate
     if (!this.abaWait) return { ok: false, error: 'No ABA payment in progress' }
     const order = this.db.prepare('SELECT * FROM orders WHERE id = ?').get(this.abaWait.orderId) as Row | undefined

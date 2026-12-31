@@ -73,6 +73,8 @@ app.get('/api/extensions', async () => registry.catalog())
 
 app.get('/api/cdp', async () =>
   serial(() => {
+    if (activeToken && sessions.has(activeToken)) service.importSession(sessions.get(activeToken)!)
+    else service.importSession(null)
     service.tick()
     return service.cdp()
   })

@@ -502,7 +502,7 @@ function Cashier() {
         <div className="modal-back">
           <div className="modal">
             <h2>ABA</h2>
-            <p>{t('Customer scans KHQR at the counter.', 'អតិថិជនស្កេន KHQR នៅតុ។')}</p>
+            <p>{t('Customer scans the QR on the desk.', 'អតិថិជនស្កេន QR នៅលើតុ។')}</p>
             <p className="grand">{formatUsd(snap.abaWait.amountUsd)}</p>
             <button className="wide" onClick={async () => apply(await api.abaConfirm())}>{t('Payment received', 'បានទទួលប្រាក់')}</button>
             <button className="wide ghost" onClick={async () => apply(await api.abaCancel())}>{t('Cancel', 'បោះបង់')}</button>

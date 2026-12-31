@@ -143,8 +143,8 @@ export function Customer() {
             ) : null}
           </div>
           <aside className="customer-total">
-            <p>Scan ABA KHQR</p>
-            <p>ស្កេន KHQR ABA</p>
+            <p>ស្កេន QR នៅលើតុ</p>
+            <p>Scan the QR on the desk</p>
             <div className="amount">{formatUsd(cdp.aba.amount)}</div>
           </aside>
         </section>

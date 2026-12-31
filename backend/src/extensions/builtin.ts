@@ -46,7 +46,7 @@ export const builtinExtension: BackendExtension = {
       id: 'aba',
       labelEn: 'ABA',
       labelKm: 'ABA',
-      permission: 'tender.khqr',
+      permission: 'tender.aba',
       fields: [],
       capture: (service, input) => service.startAba(input.idempotencyKey)
     })
