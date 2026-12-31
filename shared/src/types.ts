@@ -47,7 +47,7 @@ export interface Snapshot {
   storeNameEn: string
   storeNameKm: string
   fxRate: string
-  user: null | { id: string; name: string; role: RoleId; perms: string[]; shiftNo: number | null }
+  user: null | { id: string; username: string; name: string; role: RoleId; perms: string[]; shiftNo: number | null }
   shift: null | {
     id: string
     openedAt: string

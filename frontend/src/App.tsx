@@ -37,10 +37,23 @@ function Cashier() {
   const [matches, setMatches] = useState<ProductView[]>([])
   const [printAsk, setPrintAsk] = useState<{ orderId: string; ticketNo: number } | null>(null)
   const t = (en: string, km: string) => (lang === 'km' ? km : en)
+  const welcomeUser = (name: string) => t(`Welcome ${name}`, `សូមស្វាគមន៍ ${name}`)
 
   const show = (text: string) => {
     setToast(text)
     window.setTimeout(() => setToast(''), 2400)
+  }
+
+  const submitLogin = async () => {
+    const result = await api.login(username, pin)
+    setPin('')
+    if (result.ok && result.token) {
+      setToken(result.token)
+      setView('sell')
+      setDesk(result.snapshot?.user?.role === 'admin' || result.snapshot?.user?.perms.includes('admin.users') ? 'admin' : 'till')
+      if (result.snapshot) setSnap(result.snapshot)
+      show(welcomeUser(result.snapshot?.user?.username || username))
+    } else show(result.ok ? 'Login failed' : result.error)
   }
 
   const apply = (result: ActionResult) => {
@@ -198,17 +211,32 @@ function Cashier() {
         <section className="pin-wrap">
           <div className="card">
             <img className="login-logo" src="/logo.jpg" alt="Sleuk Morn Coffee" />
-            <h1>{t('Sign in', 'ចូលប្រើ')}</h1>
+            <h1>{t('Welcome', 'សូមស្វាគមន៍')}</h1>
             <label className="login-user">{t('Username', 'ឈ្មោះអ្នកប្រើ')}
               <input
                 value={username}
                 onChange={(e) => setUsername(e.target.value.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 24))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') document.getElementById('login-pin')?.focus()
+                }}
                 autoComplete="username"
                 autoCapitalize="none"
                 spellCheck={false}
               />
             </label>
-            <div className="pin-display">{'•'.repeat(pin.length)}</div>
+            <label className="login-user">{t('PIN', 'លេខសម្ងាត់')}
+              <input
+                id="login-pin"
+                type="password"
+                inputMode="numeric"
+                autoComplete="current-password"
+                value={pin}
+                onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void submitLogin()
+                }}
+              />
+            </label>
             <div className="keys">
               {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'C', '0', 'OK'].map((key) => (
                 <button
@@ -217,15 +245,7 @@ function Cashier() {
                   onClick={async () => {
                     if (key === 'C') return setPin('')
                     if (key === 'OK') {
-                      const result = await api.login(username, pin)
-                      setPin('')
-                      if (result.ok && result.token) {
-                        setToken(result.token)
-                        setView('sell')
-                        setDesk(result.snapshot?.user?.role === 'admin' || result.snapshot?.user?.perms.includes('admin.users') ? 'admin' : 'till')
-                        if (result.snapshot) setSnap(result.snapshot)
-                        if (result.toast) show(result.toast)
-                      } else show(result.ok ? 'Login failed' : result.error)
+                      await submitLogin()
                       return
                     }
                     setPin((prev) => (prev + key).slice(0, 6))
@@ -257,6 +277,7 @@ function Cashier() {
           setDesk('till')
           setView('sell')
         }}
+        toast={toast}
       />
     )
   }
@@ -265,7 +286,7 @@ function Cashier() {
     return (
       <ShiftBusy
         lang={lang}
-        name={snap.user.name}
+        name={snap.user.username}
         blocked={snap.blockedShift}
         onLogout={async () => {
           const result = await api.logout()
@@ -279,7 +300,7 @@ function Cashier() {
   }
 
   if (!snap.shift && snap.user.perms.includes('shift.open')) {
-    return <ShiftOpen lang={lang} userName={snap.user.name} shiftNo={snap.user.shiftNo} canReport={snap.user.perms.includes('report.admin')} onReports={() => setDesk('admin')} onDone={(next) => setSnap(next)} onToast={show} toast={toast} />
+    return <ShiftOpen lang={lang} userName={snap.user.username} canReport={snap.user.perms.includes('report.admin')} onReports={() => setDesk('admin')} onDone={(next) => setSnap(next)} onToast={show} toast={toast} />
   }
 
   if (!snap.user.perms.includes('sale.create')) {
@@ -291,7 +312,7 @@ function Cashier() {
       <header className="bar">
         <div className="brand"><img src="/logo.jpg" alt="" /><span>{snap.storeNameKm}</span></div>
         <div className="bar-meta">
-          <span className="pill">{snap.user.name}{snap.user.shiftNo ? ` · ${t('Shift', 'វេន')} ${snap.user.shiftNo}` : ` · ${snap.user.role}`}</span>
+          <span className="pill">{welcomeUser(snap.user.username)}</span>
           {snap.shift ? <span className="pill">{t('On duty', 'កំពុងវេន')}: {snap.shift.cashierName}</span> : null}
           <span className="pill">1 USD = {formatKhr(snap.fxRate)}</span>
           <span className={`pill ${snap.hardware.printer === 'ready' ? '' : 'warn'}`}>Printer {snap.hardware.printer}</span>
@@ -411,7 +432,7 @@ function Cashier() {
               />
             </label>
             <p className="hint">{padTarget === 'qty' ? t('Pad: qty', 'បន្ទះ៖ ចំនួន') : t('Pad: SKU', 'បន្ទះ៖ SKU')}</p>
-            <div className="keys" style={{ marginTop: 8 }}>
+            <div className="keys pad-keys">
               {['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0'].map((key) => (
                 <button
                   key={key}
@@ -484,7 +505,7 @@ function Cashier() {
             <p>{t('Customer scans KHQR at the counter.', 'អតិថិជនស្កេន KHQR នៅតុ។')}</p>
             <p className="grand">{formatUsd(snap.abaWait.amountUsd)}</p>
             <button className="wide" onClick={async () => apply(await api.abaConfirm())}>{t('Payment received', 'បានទទួលប្រាក់')}</button>
-            <button className="wide" onClick={async () => apply(await api.abaCancel())}>{t('Cancel', 'បោះបង់')}</button>
+            <button className="wide ghost" onClick={async () => apply(await api.abaCancel())}>{t('Cancel', 'បោះបង់')}</button>
           </div>
         </div>
       ) : null}
@@ -494,7 +515,7 @@ function Cashier() {
             <h2>{t(`Check ID, ${age.minAge}+`, `ពិនិត្យអត្តសញ្ញាណ ${age.minAge}+`)}</h2>
             <p>{lang === 'km' ? age.nameKm : age.nameEn}</p>
             <button className="wide" onClick={async () => { afterAdd(await api.age(age.id, nextAddQty), age.id); setAge(null) }}>{t('ID checked', 'បានពិនិត្យ')}</button>
-            <button className="wide" onClick={() => setAge(null)}>{t('Cancel', 'បោះបង់')}</button>
+            <button className="wide ghost" onClick={() => setAge(null)}>{t('Cancel', 'បោះបង់')}</button>
           </div>
         </div>
       ) : null}
@@ -505,7 +526,7 @@ function Cashier() {
             {matches.map((product) => (
               <button key={product.id} className="wide" onClick={async () => { afterAdd(await api.add(product.id, nextAddQty), product.id); setMatches([]) }}>{product.nameEn}</button>
             ))}
-            <button className="wide" onClick={() => setMatches([])}>{t('Cancel', 'បោះបង់')}</button>
+            <button className="wide ghost" onClick={() => setMatches([])}>{t('Cancel', 'បោះបង់')}</button>
           </div>
         </div>
       ) : null}
@@ -520,7 +541,7 @@ function Cashier() {
               if (result.ok) show(result.toast || 'Receipt printed')
               else show(result.error)
             }}>{t('Print receipt', 'បោះពុម្ពបង្កាន់ដៃ')}</button>
-            <button className="wide" onClick={() => setPrintAsk(null)}>{t('No receipt', 'មិនបោះពុម្ព')}</button>
+            <button className="wide ghost" onClick={() => setPrintAsk(null)}>{t('No receipt', 'មិនបោះពុម្ព')}</button>
           </div>
         </div>
       ) : null}
@@ -552,7 +573,7 @@ function ShiftBusy({ lang, name, blocked, onLogout, toast }: { lang: Lang; name:
         <div className="card">
           <h1>{lang === 'km' ? 'វេនមិនទាន់បិទ' : 'Shift still open'}</h1>
           <p>{lang === 'km' ? `${who} ត្រូវបិទសមតុល្យជាមុន។` : `${who} must close the balance first.`}</p>
-          <p className="hint">{name}</p>
+          <p className="hint">{lang === 'km' ? `សូមស្វាគមន៍ ${name}` : `Welcome ${name}`}</p>
           <button className="wide" onClick={onLogout}>{lang === 'km' ? 'ចាកចេញ' : 'Sign out'}</button>
         </div>
       </section>
@@ -561,7 +582,7 @@ function ShiftBusy({ lang, name, blocked, onLogout, toast }: { lang: Lang; name:
   )
 }
 
-function ShiftOpen({ lang, userName, shiftNo, canReport, onReports, onDone, onToast, toast }: { lang: Lang; userName: string; shiftNo: number | null; canReport?: boolean; onReports?: () => void; onDone: (s: Snapshot) => void; onToast: (s: string) => void; toast: string }) {
+function ShiftOpen({ lang, userName, canReport, onReports, onDone, onToast, toast }: { lang: Lang; userName: string; canReport?: boolean; onReports?: () => void; onDone: (s: Snapshot) => void; onToast: (s: string) => void; toast: string }) {
   const [usd, setUsd] = useState('50')
   const [khr, setKhr] = useState('200000')
   return (
@@ -569,7 +590,7 @@ function ShiftOpen({ lang, userName, shiftNo, canReport, onReports, onDone, onTo
       <section className="shift-wrap">
         <div className="card">
           <h1>{lang === 'km' ? 'បើកវេន' : 'Open shift'}</h1>
-          <p className="hint">{userName}{shiftNo ? ` · ${lang === 'km' ? 'វេន' : 'Shift'} ${shiftNo}` : ''}</p>
+          <p className="hint">{lang === 'km' ? `សូមស្វាគមន៍ ${userName}` : `Welcome ${userName}`}</p>
           <label>{lang === 'km' ? 'ប្រាក់ដើម USD' : 'USD float'}<input value={usd} onChange={(e) => setUsd(e.target.value)} /></label>
           <label>{lang === 'km' ? 'ប្រាក់ដើម KHR' : 'KHR float'}<input value={khr} onChange={(e) => setKhr(e.target.value)} /></label>
           <button className="wide" onClick={async () => {
@@ -606,7 +627,7 @@ function CloseShift({ lang, canSeeVariance, onClosed }: { lang: Lang; canSeeVari
           else setReveal(lang === 'km' ? 'បានបិទវេន' : 'Shift closed')
           if (result.snapshot) window.setTimeout(() => onClosed(result.snapshot!), 1800)
         }}>{lang === 'km' ? 'បិទវេន' : 'Close shift'}</button>
-        <button className="wide" onClick={() => setOpen(false)}>{lang === 'km' ? 'បោះបង់' : 'Cancel'}</button>
+        <button className="wide ghost" onClick={() => setOpen(false)}>{lang === 'km' ? 'បោះបង់' : 'Cancel'}</button>
       </div>
     </div>
   )
@@ -653,7 +674,7 @@ function TenderModal({ lang, tender, due, onClose, onDone }: { lang: Lang; tende
         ) : null}
         {quote ? <p>{quote}</p> : null}
         <button className="wide" onClick={async () => onDone(await api.tender(tender.id, form))}>{lang === 'km' ? 'បញ្ជាក់' : 'Confirm'}</button>
-        <button className="wide" onClick={onClose}>{lang === 'km' ? 'បោះបង់' : 'Cancel'}</button>
+        <button className="wide ghost" onClick={onClose}>{lang === 'km' ? 'បោះបង់' : 'Cancel'}</button>
       </div>
     </div>
   )
@@ -718,7 +739,7 @@ function StockOnly({ lang, snap, onLogout }: { lang: Lang; snap: Snapshot; onLog
   return (
     <main className="shell">
       <header className="bar">
-        <div className="brand"><img src="/logo.jpg" alt="" /><span>{snap.storeNameKm}<small>{snap.user?.name} · {snap.user?.role}</small></span></div>
+        <div className="brand"><img src="/logo.jpg" alt="" /><span>{snap.storeNameKm}<small>{lang === 'km' ? `សូមស្វាគមន៍ ${snap.user?.username || ''}` : `Welcome ${snap.user?.username || ''}`}</small></span></div>
         <div className="bar-actions">
           <button onClick={onLogout}>{lang === 'km' ? 'ចាកចេញ' : 'Sign out'}</button>
         </div>

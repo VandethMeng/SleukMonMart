@@ -112,10 +112,34 @@ export const api = {
   recent: () => request<{ ok: true; orders: RecentOrder[] }>('/api/orders/recent'),
   refund: (id: string) => request<ActionResult>(`/api/orders/${id}/refund`, { method: 'POST', body: '{}' }),
   stock: () => request<{ ok: boolean; rows?: Record<string, string | number | null>[]; error?: string }>('/api/stock'),
+  lookupStock: (code: string) =>
+    request<ActionResult<{ found: boolean; code: string; product: null | { id: string; sku: string; nameEn: string; nameKm: string; price: string; supplierId: string; barcode: string; onHand: string } }>>(
+      `/api/stock/lookup?code=${encodeURIComponent(code)}`
+    ),
   stockChanges: () => request<ActionResult<StockChangeRow[]>>('/api/stock/changes'),
   suppliers: () => request<ActionResult<SupplierRow[]>>('/api/stock/suppliers'),
   saveSupplier: (body: Record<string, string>) => request<ActionResult>('/api/stock/suppliers', { method: 'POST', body: JSON.stringify(body) }),
   receive: (body: Record<string, string>) => request<ActionResult>('/api/stock/receive', { method: 'POST', body: JSON.stringify(body) }),
+  receiveTemplate: async () => {
+    const headers = new Headers()
+    const token = getToken()
+    if (token) headers.set('Authorization', `Bearer ${token}`)
+    const res = await fetch('/api/stock/receive-template', { headers })
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({ error: 'Template failed' }))) as { error?: string }
+      return { ok: false as const, error: body.error || 'Template failed' }
+    }
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'sleuk-stock-import.xlsx'
+    link.click()
+    URL.revokeObjectURL(url)
+    return { ok: true as const }
+  },
+  importStock: (filename: string, dataBase64: string) =>
+    request<ActionResult<{ imported: number; errors: string[] }>>('/api/stock/receive-import', { method: 'POST', body: JSON.stringify({ filename, dataBase64 }) }),
   addProduct: (body: Record<string, string>) => request<ActionResult<{ id: string }>>('/api/stock/product', { method: 'POST', body: JSON.stringify(body) }),
   writeOff: (body: Record<string, string>) => request<ActionResult>('/api/stock/writeoff', { method: 'POST', body: JSON.stringify(body) }),
   setDiscount: (productId: string, kind: string, value: string) => request<ActionResult>('/api/stock/discount', { method: 'POST', body: JSON.stringify({ productId, kind, value }) }),

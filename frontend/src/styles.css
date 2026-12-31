@@ -64,6 +64,10 @@ button, input, select, textarea { font: inherit; }
 button, a { touch-action: manipulation; }
 button { cursor: pointer; }
 input, select, textarea { font-size: 16px; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
 
 .shell { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
 .bar {
@@ -126,7 +130,9 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
   border-radius: 10px;
   background: #1c3b2e;
   color: white;
-  padding: 0 12px;
+  padding: 0 14px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 .alert-strip {
   display: flex;
@@ -155,6 +161,15 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
 .card h1 { margin: 0 0 8px; }
 .card label { display: grid; gap: 6px; margin-top: 10px; }
 .hint { color: var(--muted); font-size: 14px; }
+.banner {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 14px;
+  line-height: 1.4;
+}
+.banner.ok { background: #e7f3ec; color: var(--green-2); border: 1px solid #b7d4c4; }
+.banner.bad { background: #f8e4e1; color: var(--danger); border: 1px solid #e2b8b3; }
 .login-user { display: grid; gap: 6px; margin: 12px 0 0; text-align: left; }
 .login-user input {
   min-height: 48px;
@@ -164,17 +179,13 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
   font: inherit;
   background: white;
 }
-.pin-display {
-  margin: 16px 0;
-  min-height: 56px;
-  border-radius: 12px;
-  background: white;
-  display: grid;
-  place-items: center;
-  font-size: 28px;
-  letter-spacing: 0.4em;
+.login-user input#login-pin {
+  letter-spacing: 0.35em;
+  font-size: 22px;
+  text-align: center;
 }
-.keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 14px; }
+.keys.pad-keys { margin-top: 8px; }
 .keys button, .wide {
   min-height: 64px;
   border: 0;
@@ -184,7 +195,8 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
   font-size: 22px;
 }
 .keys button.alt { background: #d9d0bf; color: var(--ink); }
-.wide { width: 100%; margin-top: 8px; }
+.wide { width: 100%; margin-top: 8px; font-weight: 600; }
+.wide.ghost, .modal .wide.ghost { background: #d9d0bf; color: var(--ink); }
 
 .sale {
   flex: 1;
@@ -236,10 +248,11 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
 .photo-edit img { width: 48px; height: 48px; object-fit: cover; border-radius: 8px; background: white; }
 .photo-edit label { font-size: 13px; color: var(--green); cursor: pointer; }
 .photo-edit input { display: none; }
-.discount-edit { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.discount-edit { display: flex; gap: 6px; align-items: center; flex-wrap: nowrap; min-width: 248px; }
 .discount-edit select, .discount-edit input { min-height: 36px; border: 1px solid var(--line); border-radius: 8px; padding: 0 8px; background: white; }
-.discount-edit input { width: 72px; }
-.discount-edit button { min-height: 36px; border: 0; border-radius: 8px; background: var(--green); color: white; padding: 0 10px; }
+.discount-edit input { width: 72px; flex: 0 0 72px; }
+.discount-edit button { min-height: 36px; border: 0; border-radius: 8px; background: var(--green); color: white; padding: 0 10px; white-space: nowrap; }
+.admin .table td:has(.discount-edit), .stock .table td:has(.discount-edit) { min-width: 260px; }
 .pad-label { display: grid; gap: 6px; margin-top: 10px; font-weight: 700; }
 .pad-label input { font-weight: 400; }
 .set-qty { background: var(--gold); color: #1b1408; }
@@ -315,9 +328,9 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
 .table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin-bottom: 14px; }
 .table { width: 100%; border-collapse: collapse; }
 .table td, .table th { text-align: left; padding: 8px; border-bottom: 1px solid var(--line); }
-.stock { padding: 12px; }
-.admin { padding: 16px 18px 28px; }
-.admin h1 { margin: 0 0 12px; }
+.stock { padding: 12px; width: min(1180px, 100%); margin: 0 auto; }
+.admin { padding: 16px 18px 28px; width: min(1180px, 100%); margin: 0 auto; }
+.admin h1 { margin: 0 0 12px; font-size: 28px; }
 .admin-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
 .admin-tabs button {
   min-height: 42px;
@@ -422,38 +435,65 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
   padding: 0 10px;
   margin: 2px;
 }
-.admin-form {
+.scan-stock, .admin-form {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 10px;
+  gap: 12px;
   background: var(--paper);
   border: 1px solid var(--line);
-  border-radius: 14px;
-  padding: 14px;
+  border-radius: 16px;
+  padding: 16px;
   margin-bottom: 14px;
   box-shadow: var(--shadow);
 }
-.admin-form h2 { grid-column: 1 / -1; margin: 0; font-size: 20px; }
-.admin-form label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
-.admin-form input, .admin-form select {
-  min-height: 40px;
+.scan-stock h2, .admin-form h2 { margin: 0; font-size: 20px; }
+.admin-form h2, .admin-form .hint, .admin-form .wide-field, .admin-form .form-actions { grid-column: 1 / -1; }
+.scan-stock label, .admin-form label { display: grid; gap: 6px; font-size: 13px; color: var(--muted); }
+.scan-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: end;
+}
+.scan-stock input, .admin-form input, .admin-form select {
+  min-height: 44px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  padding: 0 10px;
+  padding: 0 12px;
   background: white;
   color: var(--ink);
   width: 100%;
 }
-.admin-form button {
-  align-self: end;
-  min-height: 40px;
+.scan-stock input { font-size: 18px; }
+.admin-form input[type="file"], .scan-stock input[type="file"] {
+  padding: 8px 10px;
+}
+.scan-stock button, .admin-form button, .form-actions button {
+  min-height: 44px;
   border: 0;
   border-radius: 10px;
   background: var(--green);
   color: white;
-  padding: 0 14px;
+  padding: 0 16px;
+  font-weight: 600;
+  white-space: nowrap;
 }
-.admin-form .hint { grid-column: 1 / -1; margin: 0; }
+.admin-form button { align-self: end; }
+.admin-form > button { grid-column: 1 / -1; justify-self: start; min-width: 180px; }
+.admin-form button.ghost, .form-actions button.ghost, .scan-stock button.ghost {
+  background: #d9d0bf;
+  color: var(--ink);
+}
+.scan-stock .hint, .admin-form .hint { margin: 0; }
+.admin-form {
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  align-items: end;
+}
+.form-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.form-actions button { flex: 1 1 180px; max-width: 280px; }
 .perm-grid {
   grid-column: 1 / -1;
   display: grid;
@@ -647,7 +687,6 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
   .sale { grid-template-columns: 1fr; }
   .quick { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bar-actions { width: 100%; margin-left: 0; }
-  .bar-actions button { flex: 1 1 auto; }
 }
 
 @media (max-width: 860px) {
@@ -695,8 +734,8 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
     padding-bottom: 4px;
   }
   .admin-tabs button { flex: 0 0 auto; }
-  .admin-form { grid-template-columns: 1fr; }
-  .admin-form button { width: 100%; min-height: 46px; }
+  .admin-form, .scan-row { grid-template-columns: 1fr; }
+  .admin-form button, .scan-stock button, .form-actions button { width: 100%; max-width: none; min-height: 46px; }
   .perm-grid { grid-template-columns: 1fr; }
   .export-bar button { flex: 1 1 calc(50% - 8px); }
   .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -736,7 +775,8 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
   .table td[data-label=""]::before { display: none; }
   .table td[data-label=""] { justify-content: flex-end; flex-wrap: wrap; }
   .table-scroll { overflow: visible; }
-  .discount-edit { width: 100%; justify-content: flex-end; }
+  .discount-edit { width: 100%; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+  .admin-form > button { width: 100%; min-width: 0; }
   .photo-edit { justify-items: end; }
   .customer-idle { padding: 20px 14px calc(20px + var(--safe-bottom)); }
   .customer-logo { width: min(168px, 48vw); height: min(168px, 48vw); }

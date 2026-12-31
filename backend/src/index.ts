@@ -12,6 +12,7 @@ import { ExtensionRegistry } from './extensions/host.ts'
 import { renderReceipt } from './receipt-render.ts'
 import { toCsv } from './export.ts'
 import { toXlsx } from './xlsx.ts'
+import type { ExportTable } from './export.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, '../..')
@@ -281,6 +282,10 @@ app.get('/api/stock', async (req) =>
   })
 )
 
+app.get('/api/stock/lookup', async (req) => {
+  const query = req.query as { code?: string }
+  return authed(req as { token?: string }, () => service.lookupStockCode(query.code || ''))
+})
 app.get('/api/stock/changes', async (req) => authed(req as { token?: string }, () => service.stockChanges()))
 app.get('/api/stock/suppliers', async (req) => authed(req as { token?: string }, () => service.listSuppliers()))
 app.post('/api/stock/suppliers', async (req) => {
@@ -299,6 +304,24 @@ app.post('/api/stock/suppliers', async (req) => {
 app.post('/api/stock/receive', async (req) => {
   const body = req.body as { productId: string; qty: string; cost: string; price: string; expiry: string; batchCode: string; supplierId: string }
   return authed(req as { token?: string }, () => service.receive(body))
+})
+
+app.get('/api/stock/receive-template', async (req, reply) =>
+  authed(req as { token?: string }, () => {
+    const result = service.receiveTemplate()
+    if (!result.ok || !result.data) {
+      return reply.code(result.code === 'FORBIDDEN' ? 403 : 401).send(result)
+    }
+    return reply
+      .header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      .header('Content-Disposition', 'attachment; filename="sleuk-stock-import.xlsx"')
+      .send(toXlsx(result.data as ExportTable))
+  })
+)
+
+app.post('/api/stock/receive-import', async (req) => {
+  const body = req.body as { filename?: string; dataBase64?: string }
+  return authed(req as { token?: string }, () => service.importStock(body.filename || 'stock.xlsx', body.dataBase64 || ''))
 })
 
 app.post('/api/stock/product', async (req) => {

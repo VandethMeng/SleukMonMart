@@ -6,6 +6,7 @@ import Decimal from 'decimal.js'
 import type { Sql } from './sqlite.ts'
 import { tx } from './sqlite.ts'
 import { BUILTIN_ROLES, PERM_OPTIONS, STORE_ID, TERMINAL_ID, hashPin, normalizeUsername, verifyPin } from './schema.ts'
+import { normalizeExpiry, readTable } from './xlsx-read.ts'
 import type { Hardware } from './hardware.ts'
 import {
   appliedRemaining,
@@ -133,7 +134,7 @@ export class PosService {
       : null
     const openShift = this.openShiftRow()
     const userRow = this.session
-      ? (this.db.prepare('SELECT shift_no FROM users WHERE id = ?').get(this.session.userId) as { shift_no: number | null } | undefined)
+      ? (this.db.prepare('SELECT username, shift_no FROM users WHERE id = ?').get(this.session.userId) as { username: string; shift_no: number | null } | undefined)
       : undefined
     const pending = this.db.prepare('SELECT COUNT(*) AS n FROM sync_outbox WHERE sent_at IS NULL').get() as { n: number }
     return {
@@ -144,7 +145,7 @@ export class PosService {
       storeNameKm: store.name_km,
       fxRate: store.fx_rate,
       user: this.session
-        ? { id: this.session.userId, name: this.session.name, role: this.session.role, perms: this.session.perms, shiftNo: userRow?.shift_no ?? null }
+        ? { id: this.session.userId, username: userRow?.username || '', name: this.session.name, role: this.session.role, perms: this.session.perms, shiftNo: userRow?.shift_no ?? null }
         : null,
       shift: shift
         ? {
@@ -237,7 +238,7 @@ export class PosService {
       this.pinFails = 0
       this.audit('login', 'user', user.id, { name: user.display_name, username: user.username })
       this.bump()
-      return { ok: true, snapshot: this.snapshot(), toast: `Signed in ${user.display_name}` }
+      return { ok: true, snapshot: this.snapshot(), toast: `Welcome ${user.username}` }
     }
     this.pinFails += 1
     if (this.pinFails >= 5) this.pinLockedUntil = Date.now() + 60_000
@@ -1264,6 +1265,7 @@ export class PosService {
     return this.db
       .prepare(
         `SELECT p.id, p.sku, p.name_en, p.name_km, p.category, p.reorder_point, p.list_price, p.discount_kind, p.discount_value, p.photo_file, p.supplier_id,
+          COALESCE((SELECT barcode FROM product_barcodes WHERE product_id = p.id LIMIT 1), '') AS barcode,
           COALESCE((SELECT SUM(CAST(qty AS REAL)) FROM stock_movements m WHERE m.product_id = p.id), 0) AS on_hand,
           (SELECT b.expiry_date FROM inventory_batches b WHERE b.product_id = p.id AND b.status = 'active' ORDER BY (b.expiry_date IS NULL), b.expiry_date LIMIT 1) AS next_expiry,
           COALESCE(s.name, '') AS supplier_name, COALESCE(s.phone, '') AS supplier_phone
@@ -1271,6 +1273,49 @@ export class PosService {
          WHERE p.active = 1 ORDER BY p.category, p.name_en`
       )
       .all() as Row[]
+  }
+
+  lookupStockCode(code: string): ActionResult<{
+    found: boolean
+    code: string
+    product: null | { id: string; sku: string; nameEn: string; nameKm: string; price: string; supplierId: string; barcode: string; onHand: string }
+  }> {
+    const gate = this.need('stock.grn')
+    if (!gate.ok) return gate
+    const q = code.trim()
+    if (!q) return { ok: false, error: 'Empty code', snapshot: this.snapshot() }
+    const row = this.db
+      .prepare(
+        `SELECT p.id, p.sku, p.name_en, p.name_km, p.list_price, COALESCE(p.supplier_id, '') AS supplier_id,
+          COALESCE(b.barcode, '') AS barcode,
+          COALESCE((SELECT SUM(CAST(qty AS REAL)) FROM stock_movements m WHERE m.product_id = p.id), 0) AS on_hand
+         FROM products p
+         LEFT JOIN product_barcodes b ON b.product_id = p.id
+         WHERE p.active = 1 AND (b.barcode = ? OR upper(p.sku) = upper(?))
+         LIMIT 1`
+      )
+      .get(q, q) as
+      | { id: string; sku: string; name_en: string; name_km: string; list_price: string; supplier_id: string; barcode: string; on_hand: number }
+      | undefined
+    if (!row) return { ok: true, snapshot: this.snapshot(), data: { found: false, code: q, product: null } }
+    return {
+      ok: true,
+      snapshot: this.snapshot(),
+      data: {
+        found: true,
+        code: q,
+        product: {
+          id: row.id,
+          sku: row.sku,
+          nameEn: row.name_en,
+          nameKm: row.name_km,
+          price: row.list_price,
+          supplierId: row.supplier_id,
+          barcode: row.barcode,
+          onHand: String(row.on_hand)
+        }
+      }
+    }
   }
 
   receive(input: { productId: string; qty: string; cost: string; price: string; expiry: string; batchCode?: string; supplierId: string }): ActionResult {
@@ -1309,6 +1354,94 @@ export class PosService {
     })
     this.bump()
     return { ok: true, snapshot: this.snapshot(), toast: `Stock received · lot ${lot}` }
+  }
+
+  receiveTemplate(): ActionResult<ExportTable> {
+    const gate = this.need('stock.grn')
+    if (!gate.ok) return gate
+    const rows = this.db
+      .prepare(
+        `SELECT p.sku, p.list_price, COALESCE(s.name, '') AS supplier_name
+         FROM products p LEFT JOIN suppliers s ON s.id = p.supplier_id
+         WHERE p.active = 1 ORDER BY p.sku`
+      )
+      .all() as { sku: string; list_price: string; supplier_name: string }[]
+    return {
+      ok: true,
+      snapshot: this.snapshot(),
+      data: {
+        title: 'Stock import',
+        headers: ['SKU', 'Quantity', 'Selling price', 'Unit cost', 'Expiry', 'Supplier'],
+        rows: rows.map((row) => [row.sku, '', row.list_price, '', '', row.supplier_name])
+      }
+    }
+  }
+
+  importStock(filename: string, dataBase64: string): ActionResult<{ imported: number; errors: string[] }> {
+    const gate = this.need('stock.grn')
+    if (!gate.ok) return gate
+    const raw = dataBase64.includes(',') ? dataBase64.slice(dataBase64.indexOf(',') + 1) : dataBase64
+    let table: string[][]
+    try {
+      table = readTable(filename || 'stock.xlsx', Buffer.from(raw, 'base64'))
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'Could not read Excel file', snapshot: this.snapshot() }
+    }
+    if (table.length < 2) return { ok: false, error: 'Excel file has no stock rows', snapshot: this.snapshot() }
+    const headers = table[0].map((cell) => cell.trim().toLowerCase())
+    const col = (...names: string[]) => headers.findIndex((header) => names.includes(header))
+    const skuCol = col('sku')
+    const qtyCol = col('quantity', 'qty')
+    const priceCol = col('selling price', 'price', 'sell price')
+    const costCol = col('unit cost', 'cost')
+    const expiryCol = col('expiry', 'expiry date')
+    const supplierCol = col('supplier', 'supplier name')
+    if (skuCol < 0 || qtyCol < 0 || priceCol < 0 || supplierCol < 0) {
+      return { ok: false, error: 'Excel needs columns: SKU, Quantity, Selling price, Supplier', snapshot: this.snapshot() }
+    }
+    const pending: { productId: string; qty: string; cost: string; price: string; expiry: string; supplierId: string; line: number }[] = []
+    const errors: string[] = []
+    table.slice(1).forEach((row, index) => {
+      const line = index + 2
+      const sku = String(row[skuCol] || '').trim()
+      const qty = String(row[qtyCol] || '').trim()
+      if (!sku && !qty) return
+      if (!qty) return
+      const product = this.db.prepare('SELECT id, list_price, supplier_id FROM products WHERE sku = ? AND active = 1').get(sku) as
+        | { id: string; list_price: string; supplier_id: string | null }
+        | undefined
+      if (!product) {
+        errors.push(`Row ${line}: unknown SKU ${sku || '(blank)'}`)
+        return
+      }
+      const supplierName = String(row[supplierCol] || '').trim()
+      const supplier = supplierName
+        ? (this.db.prepare('SELECT id FROM suppliers WHERE id = ? OR lower(name) = lower(?)').get(supplierName, supplierName) as { id: string } | undefined)
+        : product.supplier_id
+          ? { id: product.supplier_id }
+          : undefined
+      if (!supplier) {
+        errors.push(`Row ${line}: supplier is required`)
+        return
+      }
+      const price = String(row[priceCol] || product.list_price || '').trim()
+      pending.push({
+        productId: product.id,
+        qty,
+        cost: costCol >= 0 ? String(row[costCol] || '0').trim() : '0',
+        price,
+        expiry: expiryCol >= 0 ? normalizeExpiry(String(row[expiryCol] || '')) : '',
+        supplierId: supplier.id,
+        line
+      })
+    })
+    if (errors.length) return { ok: false, error: errors.join(' · '), snapshot: this.snapshot() }
+    if (!pending.length) return { ok: false, error: 'No quantity to import', snapshot: this.snapshot() }
+    for (const row of pending) {
+      const result = this.receive(row)
+      if (!result.ok) return { ok: false, error: `Row ${row.line}: ${result.error}`, snapshot: this.snapshot() }
+    }
+    return { ok: true, snapshot: this.snapshot(), toast: `Imported ${pending.length} stock rows`, data: { imported: pending.length, errors: [] } }
   }
 
   createProduct(input: {

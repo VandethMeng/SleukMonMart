@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { formatUsd } from '@sleuk/shared/money.ts'
 import type { StockChangeRow, SupplierRow } from '@sleuk/shared/types.ts'
 import { api } from './api'
 import { BarChart } from './Charts'
@@ -7,6 +8,7 @@ type Lang = 'en' | 'km'
 type StockRow = {
   id: string
   sku: string
+  barcode: string
   nameEn: string
   nameKm: string
   onHand: string
@@ -25,6 +27,15 @@ function readPhoto(file: File): Promise<{ mime: string; dataBase64: string }> {
     const reader = new FileReader()
     reader.onload = () => resolve({ mime: file.type || 'image/jpeg', dataBase64: String(reader.result || '') })
     reader.onerror = () => reject(new Error('Could not read photo'))
+    reader.readAsDataURL(file)
+  })
+}
+
+function readFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(new Error('Could not read file'))
     reader.readAsDataURL(file)
   })
 }
@@ -49,7 +60,7 @@ function kindLabel(kind: string, lang: Lang): string {
   return lang === 'km' ? pair[1] : pair[0]
 }
 
-export function InventoryPanel({ lang, padded = false, onChanged, perms = [] }: { lang: Lang; padded?: boolean; onChanged?: () => void; perms?: string[] }) {
+export function InventoryPanel({ lang, padded = false, onChanged, perms = [], showTitle = true }: { lang: Lang; padded?: boolean; onChanged?: () => void; perms?: string[]; showTitle?: boolean }) {
   const [stock, setStock] = useState<StockRow[]>([])
   const [changes, setChanges] = useState<StockChangeRow[]>([])
   const [suppliers, setSuppliers] = useState<SupplierRow[]>([])
@@ -61,7 +72,13 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [] }: 
   const [discounts, setDiscounts] = useState<Record<string, { kind: string; value: string }>>({})
   const [photos, setPhotos] = useState<Record<string, string>>({})
   const [newPhoto, setNewPhoto] = useState<File | null>(null)
+  const [importFile, setImportFile] = useState<File | null>(null)
+  const [scan, setScan] = useState('')
+  const scanRef = useRef<HTMLInputElement>(null)
+  const nameRef = useRef<HTMLInputElement>(null)
+  const lastScan = useRef({ code: '', at: 0 })
   const t = (en: string, km: string) => (lang === 'km' ? km : en)
+  const focusScan = () => window.setTimeout(() => scanRef.current?.focus(), 0)
 
   const load = () => {
     void api.stock().then((res) => {
@@ -72,6 +89,7 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [] }: 
       const next = res.rows.map((row) => ({
         id: String(row.id),
         sku: String(row.sku),
+        barcode: String(row.barcode ?? ''),
         nameEn: String(row.name_en),
         nameKm: String(row.name_km),
         onHand: String(row.on_hand),
@@ -102,12 +120,83 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [] }: 
   }
 
   useEffect(() => { load() }, [])
+  useEffect(() => { focusScan() }, [])
+
+  const applyScan = async (raw: string) => {
+    const code = raw.trim()
+    setScan('')
+    if (!code) return
+    const now = Date.now()
+    if (lastScan.current.code === code && now - lastScan.current.at < 250) {
+      focusScan()
+      return
+    }
+    lastScan.current = { code, at: now }
+    const result = await api.lookupStock(code)
+    if (!result.ok || !result.data) {
+      setError(result.ok ? 'Scan failed' : result.error)
+      focusScan()
+      return
+    }
+    setError('')
+    if (result.data.found && result.data.product) {
+      const product = result.data.product
+      setReceive((prev) => {
+        if (prev.productId === product.id) {
+          const nextQty = String((Number(prev.qty) || 0) + 1)
+          return { ...prev, qty: nextQty }
+        }
+        return {
+          productId: product.id,
+          qty: '1',
+          cost: '',
+          price: product.price,
+          expiry: '',
+          supplierId: product.supplierId
+        }
+      })
+      setNotice(t(`Scanned ${product.nameEn}. Check quantity, then Add stock.`, `បានស្កេន ${product.nameKm}។ ពិនិត្យចំនួន រួចបន្ថែមស្តុក។`))
+      focusScan()
+      return
+    }
+    setItem({ ...emptyItem, barcode: code })
+    setNotice(t('New barcode. Fill the item details, then Add item.', 'បាកូដថ្មី។ បំពេញព័ត៌មានទំនិញ រួចបន្ថែមទំនិញ។'))
+    window.setTimeout(() => nameRef.current?.focus(), 0)
+  }
 
   return (
     <section className={padded ? 'admin' : undefined}>
-      <h1>{t('Inventory', 'ស្តុក')}</h1>
-      {error ? <p className="hint">{error}</p> : null}
-      {notice ? <p className="hint">{notice}</p> : null}
+      {showTitle ? <h1>{t('Inventory', 'ស្តុក')}</h1> : null}
+      {error ? <p className="banner bad">{error}</p> : null}
+      {notice ? <p className="banner ok">{notice}</p> : null}
+      <form
+        className="scan-stock"
+        onSubmit={(event) => {
+          event.preventDefault()
+          void applyScan(scan)
+        }}
+      >
+        <h2>{t('Scan barcode', 'ស្កេនបាកូដ')}</h2>
+        <div className="scan-row">
+          <label>{t('Barcode or SKU', 'បាកូដ ឬ SKU')}
+            <input
+              ref={scanRef}
+              value={scan}
+              autoFocus
+              autoComplete="off"
+              placeholder={t('Scan or type barcode', 'ស្កេន ឬវាយបាកូដ')}
+              onChange={(e) => setScan(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter') return
+                e.preventDefault()
+                void applyScan(scan)
+              }}
+            />
+          </label>
+          <button type="submit">{t('Scan', 'ស្កេន')}</button>
+        </div>
+        <p className="hint">{t('Known barcode fills Add stock. Unknown barcode opens Add new item. Scan the same item again to add 1.', 'បាកូដដែលមានរួច បំពេញបន្ថែមស្តុក។ បាកូដថ្មី បើកបន្ថែមទំនិញថ្មី។ ស្កេនទំនិញដដែលម្ដងទៀត ដើម្បីបន្ថែម ១។')}</p>
+      </form>
       {stock.some((row) => Number(row.onHand) <= 0) ? (
         <div className="stock-alert">
           <b>{t('Out of stock', 'អស់ស្តុក')}</b>
@@ -134,6 +223,7 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [] }: 
           if (result.ok) {
             setReceive(emptyReceive)
             load()
+            focusScan()
           }
         }}
       >
@@ -163,7 +253,37 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [] }: 
           </select>
         </label>
         <p className="hint">{t('Lot no. is automatic.', 'លេខឡូត៍ស្វ័យប្រវត្តិ។')}</p>
-        <button type="submit">{t('Add stock', 'បន្ថែមស្តុក')}</button>
+        <div className="form-actions">
+          <button type="submit">{t('Add stock', 'បន្ថែមស្តុក')}</button>
+        </div>
+      </form>
+      <form
+        className="admin-form"
+        onSubmit={async (event) => {
+          event.preventDefault()
+          if (!importFile) {
+            setError(t('Choose an Excel file', 'ជ្រើសឯកសារ Excel'))
+            return
+          }
+          const dataBase64 = await readFile(importFile)
+          const result = await api.importStock(importFile.name, dataBase64)
+          setNotice(result.ok ? result.toast || 'Stock imported' : '')
+          setError(result.ok ? '' : result.error)
+          if (result.ok) {
+            setImportFile(null)
+            load()
+          }
+        }}
+      >
+        <h2>{t('Import stock from Excel', 'នាំចូលស្តុកពី Excel')}</h2>
+        <label className="wide-field">{t('Excel file', 'ឯកសារ Excel')}
+          <input type="file" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" onChange={(e) => setImportFile(e.target.files?.[0] || null)} />
+        </label>
+        <p className="hint">{t('Fill Quantity, then import. SKU must already exist. Lot no. is automatic.', 'បំពេញចំនួន រួចនាំចូល។ SKU ត្រូវមានរួច។ លេខឡូត៍ស្វ័យប្រវត្តិ។')}</p>
+        <div className="form-actions">
+          <button type="button" className="ghost" onClick={() => void api.receiveTemplate().then((result) => { if (!result.ok) setError(result.error) })}>{t('Download template', 'ទាញគំរូ')}</button>
+          <button type="submit">{t('Import Excel', 'នាំចូល Excel')}</button>
+        </div>
       </form>
       <form
         className="admin-form"
@@ -181,12 +301,13 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [] }: 
             setItem(emptyItem)
             setNewPhoto(null)
             load()
+            focusScan()
           }
         }}
       >
         <h2>{t('Add new item', 'បន្ថែមទំនិញថ្មី')}</h2>
         <label>SKU<input value={item.sku} onChange={(e) => setItem({ ...item, sku: e.target.value })} required /></label>
-        <label>{t('Name', 'ឈ្មោះ')}<input value={item.nameEn} onChange={(e) => setItem({ ...item, nameEn: e.target.value })} required /></label>
+        <label>{t('Name', 'ឈ្មោះ')}<input ref={nameRef} value={item.nameEn} onChange={(e) => setItem({ ...item, nameEn: e.target.value })} required /></label>
         <label>{t('Khmer name', 'ឈ្មោះខ្មែរ')}<input value={item.nameKm} onChange={(e) => setItem({ ...item, nameKm: e.target.value })} /></label>
         <label>{t('Category', 'ប្រភេទ')}<input value={item.category} onChange={(e) => setItem({ ...item, category: e.target.value })} /></label>
         <label>{t('Price', 'តម្លៃ')}<input value={item.price} onChange={(e) => setItem({ ...item, price: e.target.value })} required /></label>
@@ -200,9 +321,11 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [] }: 
             {suppliers.map((row) => <option key={row.id} value={row.id}>{row.name} · {row.phone || row.email}</option>)}
           </select>
         </label>
-        <label>{t('Product photo', 'រូបទំនិញ')}<input type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => setNewPhoto(e.target.files?.[0] || null)} /></label>
+        <label className="wide-field">{t('Product photo', 'រូបទំនិញ')}<input type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => setNewPhoto(e.target.files?.[0] || null)} /></label>
         <p className="hint">{t('Lot no. is automatic.', 'លេខឡូត៍ស្វ័យប្រវត្តិ។')}</p>
-        <button type="submit">{t('Add item', 'បន្ថែមទំនិញ')}</button>
+        <div className="form-actions">
+          <button type="submit">{t('Add item', 'បន្ថែមទំនិញ')}</button>
+        </div>
       </form>
       <form
         className="admin-form"
@@ -223,7 +346,10 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [] }: 
         <label>{t('Email', 'អ៊ីមែល')}<input value={supplier.email} onChange={(e) => setSupplier({ ...supplier, email: e.target.value })} /></label>
         <label>{t('Address', 'អាសយដ្ឋាន')}<input value={supplier.address} onChange={(e) => setSupplier({ ...supplier, address: e.target.value })} /></label>
         <label>{t('Notes', 'កំណត់ចំណាំ')}<input value={supplier.notes} onChange={(e) => setSupplier({ ...supplier, notes: e.target.value })} /></label>
-        <button type="submit">{supplier.id ? t('Update supplier', 'កែអ្នកផ្គត់ផ្គង់') : t('Save supplier', 'រក្សាទុកអ្នកផ្គត់ផ្គង់')}</button>
+        <div className="form-actions">
+          <button type="submit">{supplier.id ? t('Update supplier', 'កែអ្នកផ្គត់ផ្គង់') : t('Save supplier', 'រក្សាទុកអ្នកផ្គត់ផ្គង់')}</button>
+          {supplier.id ? <button type="button" className="ghost" onClick={() => setSupplier(emptySupplier)}>{t('Cancel', 'បោះបង់')}</button> : null}
+        </div>
       </form>
       <div className="table-scroll">
         <table className="table">
@@ -267,6 +393,7 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [] }: 
             <tr>
               <th>{t('Photo', 'រូប')}</th>
               <th>SKU</th>
+              <th>{t('Barcode', 'បាកូដ')}</th>
               <th>{t('Item', 'ទំនិញ')}</th>
               <th>{t('On hand', 'នៅសល់')}</th>
               <th>{t('Selling price', 'តម្លៃលក់')}</th>
@@ -300,9 +427,10 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [] }: 
                   </div>
                 </td>
                 <td data-label="SKU">{row.sku}</td>
+                <td data-label={t('Barcode', 'បាកូដ')}>{row.barcode || '—'}</td>
                 <td data-label={t('Item', 'ទំនិញ')}>{lang === 'km' ? row.nameKm : row.nameEn}</td>
-                <td data-label={t('On hand', 'នៅសល់')}>{row.onHand}</td>
-                <td data-label={t('Selling price', 'តម្លៃលក់')}>{row.price}</td>
+                <td className="num" data-label={t('On hand', 'នៅសល់')}>{row.onHand}</td>
+                <td className="num" data-label={t('Selling price', 'តម្លៃលក់')}>{formatUsd(row.price)}</td>
                 {perms.includes('product.discount') ? (
                   <td data-label={t('Discount', 'បញ្ចុះ')}>
                     <div className="discount-edit">

@@ -60,13 +60,15 @@ export function AdminDashboard({
   snap,
   onSell,
   onLang,
-  onLogout
+  onLogout,
+  toast
 }: {
   lang: Lang
   snap: Snapshot
   onSell: () => void
   onLang: () => void
   onLogout: () => void
+  toast?: string
 }) {
   const [tab, setTab] = useState<Tab>('inventory')
   const [stock, setStock] = useState<AdminStockRow[]>([])
@@ -225,7 +227,7 @@ export function AdminDashboard({
           <span>{snap.storeNameKm}</span>
         </div>
         <div className="bar-meta">
-          <span className="pill">{snap.user?.name} · {snap.user?.role}</span>
+          <span className="pill">{lang === 'km' ? `សូមស្វាគមន៍ ${snap.user?.username || ''}` : `Welcome ${snap.user?.username || ''}`}</span>
         </div>
         <div className="bar-actions">
           <button onClick={onSell}>{t('Sell', 'លក់')}</button>
@@ -244,15 +246,15 @@ export function AdminDashboard({
           <button className={tab === 'shifts' ? 'on' : ''} onClick={() => setTab('shifts')}>{t('Shifts', 'វេន')}</button>
           {snap.user?.perms.includes('admin.users') ? <button className={tab === 'users' ? 'on' : ''} onClick={() => setTab('users')}>{t('Users', 'អ្នកប្រើ')}</button> : null}
         </div>
-        {error ? <p className="hint">{error}</p> : null}
-        {notice ? <p className="hint">{notice}</p> : null}
+        {error ? <p className="banner bad">{error}</p> : null}
+        {notice ? <p className="banner ok">{notice}</p> : null}
         {tab !== 'inventory' && stock.some((row) => row.out) ? (
           <div className="stock-alert">
             <b>{t('Out of stock', 'អស់ស្តុក')}</b>
             <span>{stock.filter((row) => row.out).map((row) => (lang === 'km' ? row.nameKm : row.nameEn)).join(', ')}</span>
           </div>
         ) : null}
-        {tab === 'inventory' ? <InventoryPanel lang={lang} onChanged={loadStock} perms={snap.user?.perms || []} /> : null}
+        {tab === 'inventory' ? <InventoryPanel lang={lang} onChanged={loadStock} perms={snap.user?.perms || []} showTitle={false} /> : null}
         {tab === 'promotions' ? (
           <>
             <form
@@ -280,8 +282,10 @@ export function AdminDashboard({
               <label>{t('Save USD', 'បញ្ចុះដុល្លារ')}<input value={promo.saveUsd} onChange={(e) => setPromo({ ...promo, saveUsd: e.target.value })} required /></label>
               <label>{t('English note', 'កំណត់អង់គ្លេស')}<input value={promo.nameEn} onChange={(e) => setPromo({ ...promo, nameEn: e.target.value })} placeholder={t('Auto if empty', 'ស្វ័យប្រវត្តិបើទទេ')} /></label>
               <label>{t('Khmer note', 'កំណត់ខ្មែរ')}<input value={promo.nameKm} onChange={(e) => setPromo({ ...promo, nameKm: e.target.value })} placeholder={t('Auto if empty', 'ស្វ័យប្រវត្តិបើទទេ')} /></label>
-              <button type="submit">{promo.id ? t('Save promotion', 'រក្សាទុកប្រូម៉ូសិន') : t('Add promotion', 'បន្ថែមប្រូម៉ូសិន')}</button>
-              {promo.id ? <button type="button" onClick={() => setPromo(emptyPromo)}>{t('Cancel', 'បោះបង់')}</button> : null}
+              <div className="form-actions">
+                <button type="submit">{promo.id ? t('Save promotion', 'រក្សាទុកប្រូម៉ូសិន') : t('Add promotion', 'បន្ថែមប្រូម៉ូសិន')}</button>
+                {promo.id ? <button type="button" className="ghost" onClick={() => setPromo(emptyPromo)}>{t('Cancel', 'បោះបង់')}</button> : null}
+              </div>
             </form>
             <p className="hint">{t('On = shown on the customer screen.', 'បើក = បង្ហាញលើអេក្រង់អតិថិជន។')}</p>
             <div className="table-scroll">
@@ -598,8 +602,10 @@ export function AdminDashboard({
                   </select>
                 </label>
               ) : null}
-              <button type="submit">{userForm.id ? t('Save user', 'រក្សាទុកអ្នកប្រើ') : t('Add user', 'បន្ថែមអ្នកប្រើ')}</button>
-              {userForm.id ? <button type="button" onClick={() => setUserForm(emptyUser)}>{t('Cancel', 'បោះបង់')}</button> : null}
+              <div className="form-actions">
+                <button type="submit">{userForm.id ? t('Save user', 'រក្សាទុកអ្នកប្រើ') : t('Add user', 'បន្ថែមអ្នកប្រើ')}</button>
+                {userForm.id ? <button type="button" className="ghost" onClick={() => setUserForm(emptyUser)}>{t('Cancel', 'បោះបង់')}</button> : null}
+              </div>
             </form>
             <div className="table-scroll">
               <table className="table">
@@ -665,8 +671,10 @@ export function AdminDashboard({
                 ))}
               </div>
               <p className="hint">{t('Built-in roles stay locked. New roles use the ticks above.', 'តួនាទីដើមនៅថេរ។ តួនាទីថ្មីប្រើសិទ្ធិខាងលើ។')}</p>
-              <button type="submit">{roleForm.id ? t('Save role', 'រក្សាទុកតួនាទី') : t('Add role', 'បន្ថែមតួនាទី')}</button>
-              {roleForm.id ? <button type="button" onClick={() => setRoleForm(emptyRole)}>{t('Cancel', 'បោះបង់')}</button> : null}
+              <div className="form-actions">
+                <button type="submit">{roleForm.id ? t('Save role', 'រក្សាទុកតួនាទី') : t('Add role', 'បន្ថែមតួនាទី')}</button>
+                {roleForm.id ? <button type="button" className="ghost" onClick={() => setRoleForm(emptyRole)}>{t('Cancel', 'បោះបង់')}</button> : null}
+              </div>
             </form>
             <div className="table-scroll">
               <table className="table">
@@ -695,6 +703,7 @@ export function AdminDashboard({
           </>
         ) : null}
       </section>
+      {toast ? <div className="toast">{toast}</div> : null}
     </main>
   )
 }
