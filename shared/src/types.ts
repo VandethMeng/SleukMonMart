@@ -66,6 +66,7 @@ export interface Snapshot {
   lowStock: { sku: string; nameEn: string; qty: string }[]
   recovery: null | { paymentId: string; amountUsd: string; status: string }
   abaWait?: null | { amountUsd: string }
+  printAsk?: { orderId: string; ticketNo: number } | null
 }
 
 export interface CdpSnapshot {

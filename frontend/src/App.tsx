@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ActionResult, LineView, ProductView, Snapshot, XReport } from '@sleuk/shared/types.ts'
-import { formatKhr, formatUsd } from '@sleuk/shared/money.ts'
+import { formatKhr, formatUsd, khrCashFromUsd } from '@sleuk/shared/money.ts'
 import { api, getToken, setToken, type ExtensionCatalog, type TenderCatalog } from './api'
 import { Customer } from './Customer'
 import { AdminDashboard } from './Admin'
@@ -76,8 +76,10 @@ function Cashier() {
     void api.extensions().then(setCatalog).catch(() => undefined)
     if (!getToken()) return
     void api.snapshot().then((res) => {
-      if (res.ok) setSnap(res.snapshot)
-      else setToken(null)
+      if (res.ok) {
+        setSnap(res.snapshot)
+        if (res.snapshot.printAsk) setPrintAsk(res.snapshot.printAsk)
+      } else setToken(null)
     })
   }, [])
 
@@ -92,7 +94,11 @@ function Cashier() {
     })
     void api.products().then((res) => res.ok && setProducts(res.products))
     const timer = setInterval(() => {
-      void api.snapshot().then((res) => res.ok && setSnap(res.snapshot))
+      void api.snapshot().then((res) => {
+        if (!res.ok) return
+        setSnap(res.snapshot)
+        if (res.snapshot.printAsk) setPrintAsk(res.snapshot.printAsk)
+      })
       void api.products().then((res) => res.ok && setProducts(res.products))
     }, 1200)
     return () => clearInterval(timer)
@@ -408,8 +414,8 @@ function Cashier() {
               <div>{t('Subtotal', 'សរុបរង')} {formatUsd(snap.order?.subtotalUsd || '0')}</div>
               <div>{t('Discount', 'បញ្ចុះ')} {formatUsd(snap.order?.discountUsd || '0')} {lang === 'km' ? snap.order?.promoNoteKm : snap.order?.promoNoteEn}</div>
               <div>{t('Tax included', 'ពន្ធរួម')} {formatUsd(snap.order?.taxUsd || '0')}</div>
-              <div className="grand">{formatUsd(snap.order?.dueUsd || snap.order?.grandUsd || '0')}</div>
-              <div>{t('Cash due', 'ត្រូវបង់')} {formatKhr(snap.order?.dueKhrCash || '0')}</div>
+              <div className="grand">{formatUsd(snap.order?.grandUsd || '0')}</div>
+              <div>{t('Cash due', 'ត្រូវបង់')} {formatKhr(snap.order ? khrCashFromUsd(snap.order.grandUsd, snap.fxRate) : '0')}</div>
             </div>
             <div className="quick">
               {products.map((product) => (

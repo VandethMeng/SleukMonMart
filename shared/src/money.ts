@@ -24,6 +24,10 @@ export function khrExactFromUsd(usd: string, rate: string): string {
   return fixed(dec(usd).mul(dec(rate)), 0)
 }
 
+export function khrCashFromUsd(usd: string, rate: string): string {
+  return fixed(roundKhr100(dec(khrExactFromUsd(usd, rate))), 0)
+}
+
 export function grandUsd(internal: string): string {
   return fixed(dec(internal), 2)
 }
@@ -121,6 +125,18 @@ export function taxInclusive(gross: string, rate: string): string {
 
 export function formatUsd(value: string): string {
   return `$${dec(value).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)}`
+}
+
+/** Round subtotal and grand to cents, then set discount so the three amounts add up. */
+export function tillTotals(subtotal: string, grand: string): { subtotal: string; discount: string; grand: string } {
+  const sub = fixed(dec(subtotal), 2)
+  const due = fixed(dec(grand), 2)
+  const discount = fixed(dec(sub).minus(due), 2)
+  return {
+    subtotal: sub,
+    discount: dec(discount).lt(0) ? '0.00' : discount,
+    grand: due
+  }
 }
 
 export function formatKhr(value: string): string {

@@ -15,10 +15,12 @@ import {
   formatKhr,
   formatUsd,
   grandUsd,
+  khrCashFromUsd,
   khrExactFromUsd,
   quoteCash,
   roundKhr100,
-  taxInclusive
+  taxInclusive,
+  tillTotals
 } from '@sleuk/shared/money.ts'
 import { CUT_PARTIAL, DRAWER_PIN2, ESC_INIT, concatBytes, packMono, receiptBytes } from '@sleuk/shared/escpos.ts'
 import type {
@@ -77,6 +79,7 @@ export class PosService {
   private khqr: { paymentId: string; svg: string; expiresAt: string; amount: string } | null = null
   private abaWait: { amount: string; orderId: string } | null = null
   private card: CdpSnapshot['card'] | null = null
+  private pendingPrint: { orderId: string; ticketNo: number } | null = null
   private hwState: HardwareStatus
   rasterize: ((doc: ReceiptDoc) => Promise<{ width: number; height: number; rgbaBase64: string } | null>) | null = null
   photoDir = ''
@@ -126,6 +129,9 @@ export class PosService {
   snapshot(): Snapshot {
     this.refreshSessionUser()
     this.syncSessionShift()
+    this.finishCoveredSale()
+    const printAsk = this.pendingPrint
+    this.pendingPrint = null
     const store = this.db.prepare('SELECT * FROM store WHERE id = ?').get(STORE_ID) as Row
     const shift = this.session?.shiftId
       ? (this.db.prepare(
@@ -168,28 +174,31 @@ export class PosService {
       hardware: this.hwState,
       lowStock: this.lowStock(),
       recovery: this.recovery(),
-      abaWait: this.abaWait ? { amountUsd: this.abaWait.amount } : null
+      abaWait: this.abaWait ? { amountUsd: this.abaWait.amount } : null,
+      printAsk
     }
   }
 
   cdp(): CdpSnapshot {
+    this.finishCoveredSale()
     const store = this.db.prepare('SELECT * FROM store WHERE id = ?').get(STORE_ID) as Row
     const order = this.liveOrder()
+    const shown = order ? tillTotals(order.subtotalUsd, order.grandUsd) : null
     const base: CdpSnapshot = {
       seq: ++this.cdpSeq,
       terminalId: TERMINAL_ID,
       state: 'idle',
       orderId: order?.id ?? null,
-      grandUsd: order?.dueUsd ?? order?.grandUsd ?? null,
-      grandKhrExact: order?.dueKhrExact ?? null,
-      dueKhrCash: order?.dueKhrCash ?? null,
-      subtotalUsd: order?.subtotalUsd ?? null,
-      discountUsd: order && Number(order.discountUsd) > 0 ? order.discountUsd : null,
+      grandUsd: shown?.grand ?? null,
+      grandKhrExact: order ? khrExactFromUsd(order.grandUsd, store.fx_rate) : null,
+      dueKhrCash: order ? khrCashFromUsd(order.grandUsd, store.fx_rate) : null,
+      subtotalUsd: shown?.subtotal ?? null,
+      discountUsd: shown && Number(shown.discount) > 0 ? shown.discount : null,
       lines: (order?.lines ?? []).map((l) => ({
         nameEn: l.nameEn,
         nameKm: l.nameKm,
         qty: l.qty,
-        lineUsd: l.extendedUsd
+        lineUsd: this.lineNetUsd(l.id, l.extendedUsd)
       })),
       promoNote:
         order && Number(order.discountUsd) > 0 && order.promoNoteEn
@@ -299,6 +308,7 @@ export class PosService {
     if (owner && owner.cashier_id !== this.session!.userId && !this.canCoverShift()) {
       return { ok: false, error: 'Only the shift user can close this balance', snapshot: this.snapshot() }
     }
+    this.finishCoveredSale()
     const openSale = this.db
       .prepare(`SELECT COUNT(*) AS n FROM orders WHERE shift_id = ? AND status IN ('open','tendering')`)
       .get(shift) as { n: number }
@@ -488,7 +498,16 @@ export class PosService {
     if (!gate.ok) return gate
     const orderId = this.session?.orderId
     if (!orderId) return { ok: false, error: 'No sale' }
-    if (dec(this.approvedApplied(orderId)).gt(0)) return { ok: false, error: 'Refund the tender instead of voiding it', snapshot: this.snapshot() }
+    if (dec(this.approvedApplied(orderId)).gt(0)) {
+      this.db.prepare('DELETE FROM order_lines WHERE order_id = ?').run(orderId)
+      this.recompute(orderId)
+      this.abaWait = null
+      if (this.finishCoveredSale(orderId)) {
+        const ticket = this.db.prepare('SELECT ticket_no FROM orders WHERE id = ?').get(orderId) as { ticket_no: number }
+        return { ok: true, snapshot: this.snapshot(), toast: 'Cash returned', printAsk: { orderId, ticketNo: ticket.ticket_no } }
+      }
+      return { ok: false, error: 'Refund the tender instead of voiding it', snapshot: this.snapshot() }
+    }
     this.db.prepare('DELETE FROM order_lines WHERE order_id = ?').run(orderId)
     this.db.prepare(`UPDATE orders SET status = 'voided' WHERE id = ?`).run(orderId)
     this.session!.orderId = null
@@ -515,6 +534,10 @@ export class PosService {
     return this.withOrder((order) => {
       const existing = this.paymentByKey(idempotencyKey)
       if (existing) return { ok: true, snapshot: this.snapshot(), toast: 'Payment already recorded' }
+      if (this.finishCoveredSale(order.id)) {
+        const ticket = this.db.prepare('SELECT ticket_no FROM orders WHERE id = ?').get(order.id) as { ticket_no: number }
+        return { ok: true, snapshot: this.snapshot(), toast: 'Paid', printAsk: { orderId: order.id, ticketNo: ticket.ticket_no } }
+      }
       const due = this.dueUsd(order.id, order.grand_usd)
       const q = quoteCash(due, amount, currency, order.fx_rate)
       if (dec(q.appliedUsd).lte(0)) return { ok: false, error: 'Enter a tender amount', snapshot: this.snapshot() }
@@ -1883,11 +1906,11 @@ export class PosService {
       ticketNo: order.ticket_no,
       cashier: order.cashier,
       at: order.completed_at || order.created_at,
-      lines: lines.map((l) => ({ nameEn: l.name_en, nameKm: l.name_km, qty: String(Number(l.qty)), total: formatUsd(l.extended_usd) })),
-      subtotal: formatUsd(order.subtotal_usd),
-      discount: formatUsd(order.discount_usd),
+      lines: lines.map((l) => ({ nameEn: l.name_en, nameKm: l.name_km, qty: String(Number(l.qty)), total: formatUsd(this.lineNetUsd(l.id, l.extended_usd)) })),
+      subtotal: formatUsd(tillTotals(order.subtotal_usd, order.grand_usd).subtotal),
+      discount: formatUsd(tillTotals(order.subtotal_usd, order.grand_usd).discount),
       tax: formatUsd(order.tax_usd),
-      grand: formatUsd(order.grand_usd),
+      grand: formatUsd(tillTotals(order.subtotal_usd, order.grand_usd).grand),
       khrCash: formatKhr(dueKhr.toFixed(0)),
       promoKm: Number(order.discount_usd) > 0 ? order.promo_note_km || '' : '',
       promoEn: Number(order.discount_usd) > 0 ? order.promo_note_en || '' : '',
@@ -2101,6 +2124,7 @@ export class PosService {
         `UPDATE orders SET subtotal_usd = ?, tax_usd = ?, discount_usd = ?, internal_usd = ?, grand_usd = ?, promo_note_en = ?, promo_note_km = ? WHERE id = ?`
       )
       .run(fixed(subtotal, 4), fixed(tax, 4), fixed(discount, 4), fixed(internal, 4), grandUsd(fixed(internal, 4)), noteEn, noteKm, orderId)
+    this.finishCoveredSale(orderId)
   }
 
   private itemDiscountFor(lines: Row[]): { usd: string; en: string | null; km: string | null } {
@@ -2300,6 +2324,7 @@ export class PosService {
     const lines = this.db.prepare('SELECT * FROM order_lines WHERE order_id = ? ORDER BY line_no').all(orderId) as Row[]
     const due = this.dueUsd(orderId, order.grand_usd)
     const exact = khrExactFromUsd(due, order.fx_rate)
+    const shown = tillTotals(order.subtotal_usd, order.grand_usd)
     return {
       id: order.id,
       ticketNo: order.ticket_no,
@@ -2315,10 +2340,10 @@ export class PosService {
         extendedUsd: l.extended_usd,
         ageVerified: l.age_verified === 1
       })),
-      subtotalUsd: order.subtotal_usd,
+      subtotalUsd: shown.subtotal,
       taxUsd: order.tax_usd,
-      discountUsd: order.discount_usd,
-      grandUsd: order.grand_usd,
+      discountUsd: shown.discount,
+      grandUsd: shown.grand,
       dueUsd: due,
       dueKhrExact: exact,
       dueKhrCash: fixed(roundKhr100(dec(exact)), 0),
@@ -2329,6 +2354,86 @@ export class PosService {
 
   private dueUsd(orderId: string, grand: string): string {
     return appliedRemaining(fixed(dec(grand), 4), this.approvedApplied(orderId))
+  }
+
+  private lineNetUsd(lineId: string, fallback: string): string {
+    const line = this.db.prepare('SELECT * FROM order_lines WHERE id = ?').get(lineId) as Row | undefined
+    if (!line) return fallback
+    const product = this.db.prepare('SELECT * FROM products WHERE id = ?').get(line.product_id) as Row | undefined
+    if (!product) return fallback
+    return fixed(dec(line.qty).mul(dec(product.list_price).minus(unitDiscount(product))), 4)
+  }
+
+  private finishCoveredSale(orderId?: string): boolean {
+    const id = orderId || this.session?.orderId
+    if (!id) return false
+    const order = this.db.prepare('SELECT * FROM orders WHERE id = ?').get(id) as Row | undefined
+    if (!order || (order.status !== 'open' && order.status !== 'tendering')) return false
+    if (dec(this.approvedApplied(id)).lte(0)) return false
+    if (!this.settled(id, order.grand_usd)) return false
+    const change = this.applyOverpayChange(order)
+    this.completeOrder(id)
+    if (this.session?.orderId === id) this.session.orderId = null
+    this.abaWait = null
+    this.hold = {
+      state: 'cash',
+      until: Date.now() + 6000,
+      cash: {
+        tendered: change.tendered,
+        tenderCurrency: change.currency,
+        change: change.amount,
+        changeCurrency: change.currency,
+        dueKhrCash: change.dueKhrCash
+      },
+      thanks: {
+        change: change.currency === 'KHR' ? formatKhr(change.amount) : formatUsd(change.amount),
+        changeCurrency: change.currency,
+        dwellMs: 4000
+      }
+    }
+    void this.kickDrawer(id)
+    this.pendingPrint = { orderId: id, ticketNo: order.ticket_no }
+    this.bump()
+    return true
+  }
+
+  private applyOverpayChange(order: Row): { amount: string; currency: Currency; tendered: string; dueKhrCash: string } {
+    const payments = this.db
+      .prepare(`SELECT * FROM payments WHERE order_id = ? AND direction = 'in' AND status = 'approved' ORDER BY created_at`)
+      .all(order.id) as Row[]
+    const last = payments[payments.length - 1]
+    const dueKhrCash = fixed(roundKhr100(dec(khrExactFromUsd(order.grand_usd, order.fx_rate))), 0)
+    const applied = dec(this.approvedApplied(order.id))
+    const over = applied.minus(order.grand_usd)
+    if (!last || over.lte(0)) {
+      return {
+        amount: last?.change_amount || '0',
+        currency: last?.change_currency === 'KHR' ? 'KHR' : 'USD',
+        tendered: last?.amount_tendered || '0',
+        dueKhrCash
+      }
+    }
+    const khrOnly = payments.every((payment) => payment.method === 'cash' && payment.tender_currency === 'KHR')
+    let changeAmount = '0.00'
+    let changeCurrency: Currency = 'USD'
+    if (khrOnly) {
+      const tendered = payments.reduce<Decimal>((sum, payment) => sum.plus(String(payment.amount_tendered)), dec(0))
+      const already = payments.reduce<Decimal>((sum, payment) => sum.plus(String(payment.change_amount || 0)), dec(0))
+      changeAmount = fixed(tendered.minus(dueKhrCash).minus(already), 0)
+      changeCurrency = 'KHR'
+    } else if (last.tender_currency === 'KHR') {
+      changeAmount = fixed(roundKhr100(over.mul(order.fx_rate)), 0)
+      changeCurrency = 'KHR'
+    } else {
+      changeAmount = fixed(over, 2)
+      changeCurrency = 'USD'
+    }
+    if (dec(changeAmount).lt(0)) changeAmount = changeCurrency === 'KHR' ? '0' : '0.00'
+    const nextApplied = dec(last.amount_applied_usd).minus(over)
+    this.db
+      .prepare(`UPDATE payments SET amount_applied_usd = ?, change_amount = ?, change_currency = ? WHERE id = ?`)
+      .run(fixed(nextApplied.lt(0) ? dec(0) : nextApplied, 4), changeAmount, changeCurrency, last.id)
+    return { amount: changeAmount, currency: changeCurrency, tendered: String(last.amount_tendered), dueKhrCash }
   }
 
   private approvedApplied(orderId: string): string {

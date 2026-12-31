@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { formatKhr, grandUsd, khrExactFromUsd, quoteCash, roundKhr100, taxInclusive } from './money.ts'
+import { formatKhr, grandUsd, khrCashFromUsd, khrExactFromUsd, quoteCash, roundKhr100, taxInclusive, tillTotals } from './money.ts'
 import Decimal from 'decimal.js'
 
 test('KHR cash rounds remainder 50 up and 49 down', () => {
@@ -19,6 +19,7 @@ test('grand USD rounds half up to cents', () => {
 test('KHR due is one conversion of the USD total', () => {
   assert.equal(khrExactFromUsd('1.00', '4100'), '4100')
   assert.equal(khrExactFromUsd('1.01', '4100'), '4141')
+  assert.equal(khrCashFromUsd('3.57', '4100'), '14600')
 })
 
 test('USD cash does not apply riel rounding', () => {
@@ -56,4 +57,9 @@ test('tax inclusive 10% extracts from the gross line', () => {
 test('KHR formatter groups thousands', () => {
   assert.equal(formatKhr('1234567'), '1,234,567៛')
   assert.equal(formatKhr('-50'), '-50៛')
+})
+
+test('till totals keep subtotal, discount, and grand in cents', () => {
+  assert.deepEqual(tillTotals('0.7500', '0.38'), { subtotal: '0.75', discount: '0.37', grand: '0.38' })
+  assert.deepEqual(tillTotals('3.5700', '3.57'), { subtotal: '3.57', discount: '0.00', grand: '3.57' })
 })

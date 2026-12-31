@@ -76,7 +76,12 @@ app.get('/api/cdp', async () =>
     if (activeToken && sessions.has(activeToken)) service.importSession(sessions.get(activeToken)!)
     else service.importSession(null)
     service.tick()
-    return service.cdp()
+    const snap = service.cdp()
+    if (activeToken) {
+      const next = service.exportSession()
+      if (next) sessions.set(activeToken, next)
+    }
+    return snap
   })
 )
 

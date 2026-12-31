@@ -50,7 +50,7 @@ export function Customer() {
         <header className="customer-head">
           <div className="customer-brand">
             <img src="/logo.jpg" alt="Sleuk Morn Coffee" />
-            <strong>Your items</strong>
+            <strong>ទំនិញរបស់អ្នក</strong>
           </div>
           <span>{cdp.lines.length} {cdp.lines.length === 1 ? 'item' : 'items'}</span>
         </header>
@@ -79,9 +79,9 @@ export function Customer() {
           </div>
           <aside className="customer-total">
             <p>Total</p>
-            <div className="amount">{cdp.grandUsd ? formatUsd(cdp.grandUsd) : ''}</div>
+            <div className="amount">{cdp.grandUsd != null ? formatUsd(cdp.grandUsd) : ''}</div>
             {cdp.discountUsd ? <p className="customer-save">Saved {formatUsd(cdp.discountUsd)}</p> : null}
-            <p className="customer-khr">{cdp.dueKhrCash ? `Cash ${formatKhr(cdp.dueKhrCash)}` : ''}</p>
+            <p className="customer-khr">{cdp.dueKhrCash != null ? `Cash ${formatKhr(cdp.dueKhrCash)}` : ''}</p>
           </aside>
         </section>
       </main>
@@ -115,7 +115,7 @@ export function Customer() {
         <header className="customer-head">
           <div className="customer-brand">
             <img src="/logo.jpg" alt="Sleuk Morn Coffee" />
-            <strong>Your items</strong>
+            <strong>ទំនិញរបស់អ្នក</strong>
           </div>
           <span>{cdp.lines.length} {cdp.lines.length === 1 ? 'item' : 'items'}</span>
         </header>
