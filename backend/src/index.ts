@@ -370,6 +370,7 @@ setInterval(() => {
 }, 1500)
 
 const port = Number(process.env.PORT || 8787)
-await app.listen({ port, host: '127.0.0.1' })
-console.log(`POS backend http://127.0.0.1:${port}`)
+const host = process.env.HOST || '127.0.0.1'
+await app.listen({ port, host })
+console.log(`POS backend http://${host}:${port}`)
 console.log(`extensions: ${loaded.join(', ')}`)

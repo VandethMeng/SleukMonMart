@@ -1,0 +1,17 @@
+[Unit]
+Description=Sleuk Mon Mart POS API
+After=network.target
+
+[Service]
+Type=simple
+User=ec2-user
+WorkingDirectory=/opt/sleukmon
+Environment=PATH=/opt/node22/bin:/usr/bin
+Environment=PORT=8787
+Environment=HOST=127.0.0.1
+ExecStart=/opt/node22/bin/npm run start -w backend
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
