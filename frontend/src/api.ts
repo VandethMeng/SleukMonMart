@@ -40,7 +40,7 @@ export const api = {
     const res = await fetch('/api/cdp')
     return (await res.json()) as CdpSnapshot
   },
-  login: (pin: string) => request<ActionResult & { token?: string }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ pin }) }),
+  login: (username: string, pin: string) => request<ActionResult & { token?: string }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, pin }) }),
   logout: () => request<ActionResult>('/api/auth/logout', { method: 'POST', body: '{}' }),
   snapshot: () => request<{ ok: true; snapshot: Snapshot }>('/api/snapshot'),
   products: () => request<{ ok: true; products: ProductView[] }>('/api/products'),
@@ -75,7 +75,7 @@ export const api = {
   adminImports: () => request<ActionResult<AdminImportReport>>('/api/admin/imports'),
   adminShifts: () => request<ActionResult<AdminShiftReport>>('/api/admin/shifts'),
   adminStaff: () => request<ActionResult<StaffAdminData>>('/api/admin/staff'),
-  saveUser: (body: { id?: string; name: string; pin?: string; role: string; shiftNo?: string; active?: boolean }) =>
+  saveUser: (body: { id?: string; username: string; name: string; pin?: string; role: string; shiftNo?: string; active?: boolean }) =>
     request<ActionResult>('/api/admin/users', { method: 'POST', body: JSON.stringify(body) }),
   saveRole: (body: { id?: string; name: string; perms: string[] }) =>
     request<ActionResult>('/api/admin/roles', { method: 'POST', body: JSON.stringify(body) }),

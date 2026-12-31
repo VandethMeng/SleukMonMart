@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS role_permissions (
 );
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
+  username TEXT NOT NULL DEFAULT '',
   display_name TEXT NOT NULL,
   pin_hash TEXT NOT NULL,
   role_id TEXT NOT NULL,
@@ -341,6 +342,17 @@ const ROLE_NAMES: Record<string, string> = {
 
 export const BUILTIN_ROLES = ['cashier', 'inventory', 'manager', 'admin']
 
+export const ROLE_LOGINS: { id: string; username: string; name: string; pin: string; role: string; shiftNo: number | null }[] = [
+  { id: '33333333-3333-4333-8333-333333333331', username: 'cashier', name: 'Cashier', pin: '1234', role: 'cashier', shiftNo: 1 },
+  { id: '33333333-3333-4333-8333-333333333333', username: 'inventory', name: 'Inventory', pin: '1357', role: 'inventory', shiftNo: null },
+  { id: '33333333-3333-4333-8333-333333333332', username: 'manager', name: 'Manager', pin: '2468', role: 'manager', shiftNo: null },
+  { id: '33333333-3333-4333-8333-333333333334', username: 'admin', name: 'Admin', pin: '3579', role: 'admin', shiftNo: null }
+]
+
+export function normalizeUsername(value: string): string {
+  return value.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 24)
+}
+
 export const PERM_OPTIONS: { id: string; labelEn: string; labelKm: string }[] = [
   { id: 'sale.create', labelEn: 'Sell', labelKm: 'លក់' },
   { id: 'cart.park', labelEn: 'Park sale', labelKm: 'ផ្អាកការលក់' },
@@ -408,6 +420,11 @@ export function migrate(db: Sql): void {
   if (!userCols.some((col) => col.name === 'shift_no')) {
     db.exec('ALTER TABLE users ADD COLUMN shift_no INTEGER')
   }
+  const hadUsername = userCols.some((col) => col.name === 'username')
+  if (!hadUsername) {
+    db.exec(`ALTER TABLE users ADD COLUMN username TEXT NOT NULL DEFAULT ''`)
+  }
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS users_username_uq ON users(username) WHERE username != ''`)
   const roleCols = db.prepare('PRAGMA table_info(roles)').all() as { name: string }[]
   if (!roleCols.some((col) => col.name === 'name')) {
     db.exec(`ALTER TABLE roles ADD COLUMN name TEXT NOT NULL DEFAULT ''`)
@@ -420,7 +437,7 @@ export function migrate(db: Sql): void {
   const row = db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }
   if (row.n === 0) seed(db)
   ensurePermissions(db)
-  ensureShiftCashiers(db)
+  ensureRoleLogins(db, !hadUsername)
   ensureSuppliers(db)
   ensurePromotions(db)
 }
@@ -445,17 +462,16 @@ function seed(db: Sql): void {
   for (const [role, perms] of Object.entries(PERMS)) {
     for (const perm of perms) db.prepare('INSERT INTO role_permissions (role_id, perm) VALUES (?, ?)').run(role, perm)
   }
-  const people = [
-    ['33333333-3333-4333-8333-333333333331', 'Dara', '1234', 'cashier', 1],
-    ['33333333-3333-4333-8333-333333333335', 'Srey', '5678', 'cashier', 2],
-    ['33333333-3333-4333-8333-333333333336', 'Rith', '7890', 'cashier', 3],
-    ['33333333-3333-4333-8333-333333333332', 'Sokha', '2468', 'manager', null],
-    ['33333333-3333-4333-8333-333333333333', 'Vanna', '1357', 'inventory', null],
-    ['33333333-3333-4333-8333-333333333334', 'Pisey', '3579', 'admin', null]
-  ]
-  for (const [id, name, pin, role, shiftNo] of people) {
-    db.prepare('INSERT INTO users (id, display_name, pin_hash, role_id, shift_no) VALUES (?, ?, ?, ?, ?)').run(id, name, hashPin(String(pin)), String(role), shiftNo == null ? null : Number(shiftNo))
-    db.prepare('INSERT INTO user_store_roles (user_id, role_id) VALUES (?, ?)').run(id, role)
+  for (const person of ROLE_LOGINS) {
+    db.prepare('INSERT INTO users (id, username, display_name, pin_hash, role_id, shift_no) VALUES (?, ?, ?, ?, ?, ?)').run(
+      person.id,
+      person.username,
+      person.name,
+      hashPin(person.pin),
+      person.role,
+      person.shiftNo
+    )
+    db.prepare('INSERT INTO user_store_roles (user_id, role_id) VALUES (?, ?)').run(person.id, person.role)
   }
   const products: [string, string, string, string, string, string, string, number | null, string][] = [
     ['p-water', 'WTR-500', 'Water 500ml', 'ទឹកសុទ្ធ 500ml', 'Drinks', '0.2500', '0', null, '6'],
@@ -504,32 +520,72 @@ function seed(db: Sql): void {
     const id = `batch-${pid}`
     const price = products.find((p) => p[0] === pid)?.[5] || '0'
     batch.run(id, pid, code, exp, cost, price, now)
-    move.run(`mv-${pid}`, pid, id, qty, cost, `seed-${pid}`, now, people[0][0])
+    move.run(`mv-${pid}`, pid, id, qty, cost, `seed-${pid}`, now, ROLE_LOGINS[0].id)
   }
   const beerPrice = products.find((p) => p[0] === 'p-beer')?.[5] || '0'
   batch.run('batch-beer-a', 'p-beer', 'BEER-SOON', soon, '0.4000', beerPrice, now)
   batch.run('batch-beer-b', 'p-beer', 'BEER-LATER', later, '0.4500', beerPrice, now)
-  move.run('mv-beer-a', 'p-beer', 'batch-beer-a', '4.000', '0.4000', 'seed-beer-a', now, people[0][0])
-  move.run('mv-beer-b', 'p-beer', 'batch-beer-b', '20.000', '0.4500', 'seed-beer-b', now, people[0][0])
+  move.run('mv-beer-a', 'p-beer', 'batch-beer-a', '4.000', '0.4000', 'seed-beer-a', now, ROLE_LOGINS[0].id)
+  move.run('mv-beer-b', 'p-beer', 'batch-beer-b', '20.000', '0.4500', 'seed-beer-b', now, ROLE_LOGINS[0].id)
   db.prepare(
     `INSERT INTO promotions (id, name_en, name_km, sku, buy_qty, save_usd) VALUES (?, ?, ?, ?, ?, ?)`
   ).run('promo-water', '2 waters save $0.10', 'ទឹក ២ បញ្ចុះ $0.10', 'WTR-500', '2', '0.1000')
 }
 
-function ensureShiftCashiers(db: Sql): void {
-  db.prepare(`UPDATE users SET shift_no = 1 WHERE id = '33333333-3333-4333-8333-333333333331' AND (shift_no IS NULL OR shift_no = 0)`).run()
-  const extras: [string, string, string, number][] = [
-    ['33333333-3333-4333-8333-333333333335', 'Srey', '5678', 2],
-    ['33333333-3333-4333-8333-333333333336', 'Rith', '7890', 3]
-  ]
-  for (const [id, name, pin, shiftNo] of extras) {
-    const existing = db.prepare('SELECT id FROM users WHERE id = ?').get(id) as { id: string } | undefined
-    if (!existing) {
-      db.prepare('INSERT INTO users (id, display_name, pin_hash, role_id, shift_no) VALUES (?, ?, ?, ?, ?)').run(id, name, hashPin(pin), 'cashier', shiftNo)
-    } else {
-      db.prepare('UPDATE users SET display_name = ?, role_id = ?, shift_no = ?, active = 1 WHERE id = ?').run(name, 'cashier', shiftNo, id)
+function uniqueUsername(db: Sql, base: string, exceptId = ''): string {
+  const root = normalizeUsername(base) || 'user'
+  let name = root
+  let n = 1
+  while (db.prepare('SELECT id FROM users WHERE username = ? AND id != ?').get(name, exceptId) as { id: string } | undefined) {
+    n += 1
+    name = `${root}${n}`.slice(0, 24)
+  }
+  return name
+}
+
+function ensureRoleLogins(db: Sql, resetStaff: boolean): void {
+  const users = db.prepare('SELECT id, username, display_name FROM users').all() as { id: string; username: string; display_name: string }[]
+  for (const user of users) {
+    if (user.username) continue
+    db.prepare('UPDATE users SET username = ? WHERE id = ?').run(uniqueUsername(db, user.display_name, user.id), user.id)
+  }
+  for (const person of ROLE_LOGINS) {
+    const taken = db.prepare('SELECT id FROM users WHERE username = ? AND id != ?').get(person.username, person.id) as { id: string } | undefined
+    if (taken) {
+      db.prepare('UPDATE users SET username = ? WHERE id = ?').run(uniqueUsername(db, `${person.username}-old`, taken.id), taken.id)
     }
-    db.prepare('INSERT OR IGNORE INTO user_store_roles (user_id, role_id) VALUES (?, ?)').run(id, 'cashier')
+    const existing = db.prepare('SELECT id, pin_hash FROM users WHERE id = ?').get(person.id) as { id: string; pin_hash: string } | undefined
+    if (!existing) {
+      db.prepare('INSERT INTO users (id, username, display_name, pin_hash, role_id, shift_no, active) VALUES (?, ?, ?, ?, ?, ?, 1)').run(
+        person.id,
+        person.username,
+        person.name,
+        hashPin(person.pin),
+        person.role,
+        person.shiftNo
+      )
+    } else if (resetStaff) {
+      db.prepare('UPDATE users SET username = ?, display_name = ?, role_id = ?, shift_no = ?, active = 1 WHERE id = ?').run(
+        person.username,
+        person.name,
+        person.role,
+        person.shiftNo,
+        person.id
+      )
+    } else {
+      db.prepare('UPDATE users SET username = ?, role_id = ?, shift_no = COALESCE(shift_no, ?), active = 1 WHERE id = ?').run(
+        person.username,
+        person.role,
+        person.shiftNo,
+        person.id
+      )
+    }
+    db.prepare('INSERT OR IGNORE INTO user_store_roles (user_id, role_id) VALUES (?, ?)').run(person.id, person.role)
+    db.prepare('UPDATE user_store_roles SET role_id = ? WHERE user_id = ?').run(person.role, person.id)
+  }
+  if (resetStaff) {
+    const keep = ROLE_LOGINS.map((person) => person.id)
+    db.prepare(`UPDATE users SET active = 0 WHERE id NOT IN (${keep.map(() => '?').join(',')})`).run(...keep)
   }
 }
 

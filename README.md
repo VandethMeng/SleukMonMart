@@ -13,7 +13,7 @@ npm run dev
 - Cashier: http://127.0.0.1:5173
 - Customer display: http://127.0.0.1:5173/customer
 
-Training PINs: cashier Dara `1234`, manager Sokha `2468`, inventory Vanna `1357`, admin Pisey `3579`.
+Login uses username and PIN. One starter account exists for each role: `cashier` / `1234`, `inventory` / `1357`, `manager` / `2468`, `admin` / `3579`.
 
 ## Layout
 

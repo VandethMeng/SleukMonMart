@@ -78,10 +78,12 @@ app.get('/api/cdp', async () =>
 )
 
 app.post('/api/auth/login', async (req, reply) => {
-  const pin = String((req.body as { pin?: string })?.pin || '')
+  const body = req.body as { username?: string; pin?: string }
+  const username = String(body?.username || '')
+  const pin = String(body?.pin || '')
   return serial(() => {
     service.importSession(null)
-    const result = service.login(pin)
+    const result = service.login(username, pin)
     if (!result.ok) return reply.code(401).send(result)
     const token = randomUUID()
     const session = service.exportSession()
@@ -236,7 +238,7 @@ app.get('/api/admin/imports', async (req) => authed(req as { token?: string }, (
 app.get('/api/admin/shifts', async (req) => authed(req as { token?: string }, () => service.adminShifts()))
 app.get('/api/admin/staff', async (req) => authed(req as { token?: string }, () => service.listStaff()))
 app.post('/api/admin/users', async (req) => {
-  const body = req.body as { id?: string; name?: string; pin?: string; role?: string; shiftNo?: string | number | null; active?: boolean }
+  const body = req.body as { id?: string; username?: string; name?: string; pin?: string; role?: string; shiftNo?: string | number | null; active?: boolean }
   return authed(req as { token?: string }, () => service.saveUser(body || {}))
 })
 app.post('/api/admin/roles', async (req) => {

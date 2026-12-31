@@ -8,7 +8,7 @@ import { BarChart, ChartGrid, DonutChart, FilterChip, LineChart, StatCard, StatG
 type Lang = 'en' | 'km'
 type Tab = 'inventory' | 'stock' | 'promotions' | 'sales' | 'imports' | 'shifts' | 'users'
 const emptyPromo = { id: '', sku: '', buyQty: '2', saveUsd: '', nameEn: '', nameKm: '', active: true }
-const emptyUser = { id: '', name: '', pin: '', role: 'cashier', shiftNo: '1', active: true }
+const emptyUser = { id: '', username: '', name: '', pin: '', role: 'cashier', shiftNo: '1', active: true }
 const emptyRole = { id: '', name: '', perms: ['sale.create'] as string[] }
 
 function when(value: string, lang: Lang): string {
@@ -560,6 +560,7 @@ export function AdminDashboard({
                 event.preventDefault()
                 const result = await api.saveUser({
                   id: userForm.id || undefined,
+                  username: userForm.username,
                   name: userForm.name,
                   pin: userForm.pin || undefined,
                   role: userForm.role,
@@ -580,6 +581,7 @@ export function AdminDashboard({
               }}
             >
               <h2>{userForm.id ? t('Edit user', 'កែអ្នកប្រើ') : t('Add user', 'បន្ថែមអ្នកប្រើ')}</h2>
+              <label>{t('Username', 'ឈ្មោះអ្នកប្រើ')}<input value={userForm.username} onChange={(e) => setUserForm({ ...userForm, username: e.target.value.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 24) })} autoCapitalize="none" required /></label>
               <label>{t('Name', 'ឈ្មោះ')}<input value={userForm.name} onChange={(e) => setUserForm({ ...userForm, name: e.target.value })} required /></label>
               <label>{t('PIN', 'លេខសម្ងាត់')}<input value={userForm.pin} onChange={(e) => setUserForm({ ...userForm, pin: e.target.value.replace(/\D/g, '').slice(0, 6) })} inputMode="numeric" placeholder={userForm.id ? t('Leave blank to keep', 'ទុកទទេដើម្បីរក្សា') : '4-6 digits'} required={!userForm.id} /></label>
               <label>{t('Role', 'តួនាទី')}
@@ -603,6 +605,7 @@ export function AdminDashboard({
               <table className="table">
                 <thead>
                   <tr>
+                    <th>{t('Username', 'ឈ្មោះអ្នកប្រើ')}</th>
                     <th>{t('Name', 'ឈ្មោះ')}</th>
                     <th>{t('Role', 'តួនាទី')}</th>
                     <th>{t('Shift', 'វេន')}</th>
@@ -613,12 +616,13 @@ export function AdminDashboard({
                 <tbody>
                   {staff.map((row) => (
                     <tr key={row.id} className={row.active ? '' : 'low'}>
+                      <td data-label={t('Username', 'ឈ្មោះអ្នកប្រើ')}>{row.username}</td>
                       <td data-label={t('Name', 'ឈ្មោះ')}>{row.name}</td>
                       <td data-label={t('Role', 'តួនាទី')}>{row.roleName}</td>
                       <td data-label={t('Shift', 'វេន')}>{row.shiftNo || '—'}</td>
                       <td data-label={t('Status', 'ស្ថានភាព')}>{row.active ? t('On', 'បើក') : t('Off', 'បិទ')}</td>
                       <td data-label="">
-                        <button type="button" onClick={() => setUserForm({ id: row.id, name: row.name, pin: '', role: row.role, shiftNo: row.shiftNo ? String(row.shiftNo) : '', active: row.active })}>{t('Edit', 'កែ')}</button>
+                        <button type="button" onClick={() => setUserForm({ id: row.id, username: row.username, name: row.name, pin: '', role: row.role, shiftNo: row.shiftNo ? String(row.shiftNo) : '', active: row.active })}>{t('Edit', 'កែ')}</button>
                       </td>
                     </tr>
                   ))}

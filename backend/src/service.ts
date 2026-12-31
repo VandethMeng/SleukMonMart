@@ -5,7 +5,7 @@ import { createCanvas, loadImage } from '@napi-rs/canvas'
 import Decimal from 'decimal.js'
 import type { Sql } from './sqlite.ts'
 import { tx } from './sqlite.ts'
-import { BUILTIN_ROLES, PERM_OPTIONS, STORE_ID, TERMINAL_ID, hashPin, verifyPin } from './schema.ts'
+import { BUILTIN_ROLES, PERM_OPTIONS, STORE_ID, TERMINAL_ID, hashPin, normalizeUsername, verifyPin } from './schema.ts'
 import type { Hardware } from './hardware.ts'
 import {
   appliedRemaining,
@@ -212,12 +212,14 @@ export class PosService {
     return base
   }
 
-  login(pin: string): ActionResult {
+  login(username: string, pin: string): ActionResult {
     this.refreshSessionUser()
     if (Date.now() < this.pinLockedUntil) return { ok: false, error: 'Till locked for 60 seconds', code: 'PIN' }
-    const users = this.db.prepare('SELECT * FROM users WHERE active = 1').all() as Row[]
-    for (const user of users) {
-      if (!verifyPin(pin, user.pin_hash)) continue
+    const loginName = normalizeUsername(username)
+    const user = loginName
+      ? (this.db.prepare('SELECT * FROM users WHERE active = 1 AND username = ?').get(loginName) as Row | undefined)
+      : undefined
+    if (user && verifyPin(pin, user.pin_hash)) {
       this.db.prepare('UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE id = ?').run(user.id)
       const perms = (
         this.db.prepare(
@@ -233,13 +235,13 @@ export class PosService {
         this.session.orderId = open?.id ?? null
       }
       this.pinFails = 0
-      this.audit('login', 'user', user.id, { name: user.display_name })
+      this.audit('login', 'user', user.id, { name: user.display_name, username: user.username })
       this.bump()
       return { ok: true, snapshot: this.snapshot(), toast: `Signed in ${user.display_name}` }
     }
     this.pinFails += 1
     if (this.pinFails >= 5) this.pinLockedUntil = Date.now() + 60_000
-    return { ok: false, error: 'Wrong PIN', code: 'PIN' }
+    return { ok: false, error: 'Wrong username or PIN', code: 'PIN' }
   }
 
   exportSession(): { userId: string; name: string; role: RoleId; perms: string[]; shiftId: string | null; orderId: string | null } | null {
@@ -1083,14 +1085,15 @@ export class PosService {
     const users = (
       this.db
         .prepare(
-          `SELECT u.id, u.display_name, u.role_id, u.shift_no, u.active, COALESCE(r.name, u.role_id) AS role_name
+          `SELECT u.id, u.username, u.display_name, u.role_id, u.shift_no, u.active, COALESCE(r.name, u.role_id) AS role_name
            FROM users u LEFT JOIN roles r ON r.id = u.role_id
-           ORDER BY u.active DESC, u.display_name`
+           ORDER BY u.active DESC, u.username, u.display_name`
         )
         .all() as Row[]
     ).map(
       (row): StaffUserRow => ({
         id: row.id,
+        username: row.username,
         name: row.display_name,
         role: row.role_id,
         roleName: row.role_name,
@@ -1109,13 +1112,15 @@ export class PosService {
     return { ok: true, snapshot: this.snapshot(), data: { users, roles, perms: PERM_OPTIONS } }
   }
 
-  saveUser(input: { id?: string; name?: string; pin?: string; role?: string; shiftNo?: string | number | null; active?: boolean }): ActionResult {
+  saveUser(input: { id?: string; username?: string; name?: string; pin?: string; role?: string; shiftNo?: string | number | null; active?: boolean }): ActionResult {
     const gate = this.need('admin.users')
     if (!gate.ok) return gate
     const name = String(input.name || '').trim()
+    const username = normalizeUsername(String(input.username || ''))
     const role = String(input.role || '').trim()
     const pin = String(input.pin || '').trim()
     if (!name) return { ok: false, error: 'Name is required', snapshot: this.snapshot() }
+    if (!username) return { ok: false, error: 'Username is required', snapshot: this.snapshot() }
     const roleRow = this.db.prepare('SELECT id FROM roles WHERE id = ?').get(role) as { id: string } | undefined
     if (!roleRow) return { ok: false, error: 'Choose a role', snapshot: this.snapshot() }
     const shiftRaw = input.shiftNo == null || input.shiftNo === '' ? null : Number(input.shiftNo)
@@ -1127,7 +1132,8 @@ export class PosService {
     if (input.id && !existing) return { ok: false, error: 'Unknown user', snapshot: this.snapshot() }
     if (!existing && !pin) return { ok: false, error: 'PIN is required', snapshot: this.snapshot() }
     if (pin && !/^\d{4,6}$/.test(pin)) return { ok: false, error: 'PIN must be 4 to 6 digits', snapshot: this.snapshot() }
-    if (pin && this.pinTaken(pin, existing?.id)) return { ok: false, error: 'PIN already used', snapshot: this.snapshot() }
+    const usernameTaken = this.db.prepare('SELECT id FROM users WHERE username = ? AND id != ?').get(username, existing?.id || '') as { id: string } | undefined
+    if (usernameTaken) return { ok: false, error: 'Username already used', snapshot: this.snapshot() }
     const active = input.active == null ? (existing ? existing.active === 1 : true) : Boolean(input.active)
     if (existing && existing.id === this.session?.userId && !active) {
       return { ok: false, error: 'You cannot turn off your own account', snapshot: this.snapshot() }
@@ -1142,17 +1148,17 @@ export class PosService {
     const id = existing?.id || randomUUID()
     if (existing) {
       this.db
-        .prepare('UPDATE users SET display_name = ?, role_id = ?, shift_no = ?, active = ? WHERE id = ?')
-        .run(name, role, shiftRaw, active ? 1 : 0, id)
+        .prepare('UPDATE users SET username = ?, display_name = ?, role_id = ?, shift_no = ?, active = ? WHERE id = ?')
+        .run(username, name, role, shiftRaw, active ? 1 : 0, id)
       if (pin) this.db.prepare('UPDATE users SET pin_hash = ? WHERE id = ?').run(hashPin(pin), id)
     } else {
       this.db
-        .prepare('INSERT INTO users (id, display_name, pin_hash, role_id, shift_no, active) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(id, name, hashPin(pin), role, shiftRaw, active ? 1 : 0)
+        .prepare('INSERT INTO users (id, username, display_name, pin_hash, role_id, shift_no, active) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(id, username, name, hashPin(pin), role, shiftRaw, active ? 1 : 0)
     }
     this.db.prepare('DELETE FROM user_store_roles WHERE user_id = ?').run(id)
     this.db.prepare('INSERT INTO user_store_roles (user_id, role_id) VALUES (?, ?)').run(id, role)
-    this.audit(existing ? 'user.update' : 'user.create', 'user', id, { name, role, shiftNo: shiftRaw, active })
+    this.audit(existing ? 'user.update' : 'user.create', 'user', id, { username, name, role, shiftNo: shiftRaw, active })
     this.refreshSessionUser()
     this.bump()
     return { ok: true, snapshot: this.snapshot(), toast: existing ? 'User saved' : 'User added' }
@@ -2278,11 +2284,6 @@ export class PosService {
       ).all(user.id) as { perm: string }[]
     ).map((p) => p.perm)
     this.session = { ...this.session, name: user.display_name, role: user.role_id, perms }
-  }
-
-  private pinTaken(pin: string, exceptId?: string): boolean {
-    const users = this.db.prepare('SELECT id, pin_hash FROM users').all() as { id: string; pin_hash: string }[]
-    return users.some((user) => user.id !== exceptId && verifyPin(pin, user.pin_hash))
   }
 
   private activeAdminCount(): number {

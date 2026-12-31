@@ -294,6 +294,7 @@ export interface StockChangeRow {
 
 export interface StaffUserRow {
   id: string
+  username: string
   name: string
   role: string
   roleName: string

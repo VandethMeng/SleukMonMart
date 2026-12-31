@@ -20,6 +20,7 @@ function Cashier() {
   const [snap, setSnap] = useState<Snapshot | null>(null)
   const [products, setProducts] = useState<ProductView[]>([])
   const [catalog, setCatalog] = useState<ExtensionCatalog | null>(null)
+  const [username, setUsername] = useState('')
   const [pin, setPin] = useState('')
   const [toast, setToast] = useState('')
   const [query, setQuery] = useState('')
@@ -197,9 +198,16 @@ function Cashier() {
         <section className="pin-wrap">
           <div className="card">
             <img className="login-logo" src="/logo.jpg" alt="Sleuk Morn Coffee" />
-            <h1>{t('PIN', 'លេខសម្ងាត់')}</h1>
-            <p className="hint">{t('Shift 1 Dara 1234 · Shift 2 Srey 5678 · Shift 3 Rith 7890', 'វេន ១ Dara 1234 · វេន ២ Srey 5678 · វេន ៣ Rith 7890')}</p>
-            <p className="hint">{t('Sokha 2468 · Vanna 1357 · Pisey 3579', 'Sokha 2468 · Vanna 1357 · Pisey 3579')}</p>
+            <h1>{t('Sign in', 'ចូលប្រើ')}</h1>
+            <label className="login-user">{t('Username', 'ឈ្មោះអ្នកប្រើ')}
+              <input
+                value={username}
+                onChange={(e) => setUsername(e.target.value.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 24))}
+                autoComplete="username"
+                autoCapitalize="none"
+                spellCheck={false}
+              />
+            </label>
             <div className="pin-display">{'•'.repeat(pin.length)}</div>
             <div className="keys">
               {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'C', '0', 'OK'].map((key) => (
@@ -209,7 +217,7 @@ function Cashier() {
                   onClick={async () => {
                     if (key === 'C') return setPin('')
                     if (key === 'OK') {
-                      const result = await api.login(pin)
+                      const result = await api.login(username, pin)
                       setPin('')
                       if (result.ok && result.token) {
                         setToken(result.token)
