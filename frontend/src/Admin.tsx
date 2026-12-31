@@ -275,7 +275,7 @@ export function AdminDashboard({
               <label>{t('Item', 'ទំនិញ')}
                 <select value={promo.sku} onChange={(e) => setPromo({ ...promo, sku: e.target.value })} required>
                   <option value="">{t('Choose item', 'ជ្រើសទំនិញ')}</option>
-                  {stock.map((row) => <option key={row.id} value={row.sku}>{row.sku} · {lang === 'km' ? row.nameKm : row.nameEn}</option>)}
+                  {stock.map((row) => <option key={row.id} value={row.barcode || row.sku}>{row.barcode || row.sku} · {lang === 'km' ? row.nameKm : row.nameEn}</option>)}
                 </select>
               </label>
               <label>{t('Buy qty', 'ចំនួនទិញ')}<input value={promo.buyQty} onChange={(e) => setPromo({ ...promo, buyQty: e.target.value })} required /></label>
@@ -303,13 +303,13 @@ export function AdminDashboard({
                 <tbody>
                   {promos.map((row) => (
                     <tr key={row.id}>
-                      <td data-label={t('Item', 'ទំនិញ')}>{row.sku}</td>
+                      <td data-label={t('Item', 'ទំនិញ')}>{stock.find((item) => item.sku === row.sku || item.barcode === row.sku)?.[lang === 'km' ? 'nameKm' : 'nameEn'] || row.sku}</td>
                       <td data-label={t('Buy qty', 'ចំនួនទិញ')}>{row.buyQty}</td>
                       <td data-label={t('Save', 'បញ្ចុះ')}>{formatUsd(row.saveUsd)}</td>
                       <td data-label={t('Customer note', 'កំណត់អតិថិជន')}>{lang === 'km' ? row.nameKm : row.nameEn}</td>
                       <td data-label={t('Status', 'ស្ថានភាព')}>{row.active ? t('On', 'បើក') : t('Off', 'បិទ')}</td>
                       <td data-label="">
-                        <button type="button" onClick={() => setPromo({ id: row.id, sku: row.sku, buyQty: row.buyQty, saveUsd: row.saveUsd, nameEn: row.nameEn, nameKm: row.nameKm, active: row.active })}>{t('Edit', 'កែ')}</button>
+                        <button type="button" onClick={() => setPromo({ id: row.id, sku: stock.find((item) => item.sku === row.sku || item.barcode === row.sku)?.barcode || row.sku, buyQty: row.buyQty, saveUsd: row.saveUsd, nameEn: row.nameEn, nameKm: row.nameKm, active: row.active })}>{t('Edit', 'កែ')}</button>
                         <button type="button" onClick={async () => {
                           const result = await api.setPromotionActive(row.id, !row.active)
                           setNotice(result.ok ? result.toast || '' : '')
@@ -356,7 +356,7 @@ export function AdminDashboard({
               <table className="table">
                 <thead>
                   <tr>
-                    <th>SKU</th>
+                    <th>{t('Barcode', 'បាកូដ')}</th>
                     <th>{t('Item', 'ទំនិញ')}</th>
                     <th>{t('Category', 'ប្រភេទ')}</th>
                     <th>{t('Price', 'តម្លៃ')}</th>
@@ -370,7 +370,7 @@ export function AdminDashboard({
                 <tbody>
                   {stockRows.map((row) => (
                     <tr key={row.id} className={row.out ? 'out' : row.low ? 'low' : ''}>
-                      <td data-label="SKU">{row.sku}</td>
+                      <td data-label={t('Barcode', 'បាកូដ')}>{row.barcode || row.sku}</td>
                       <td data-label={t('Item', 'ទំនិញ')}>{lang === 'km' ? row.nameKm : row.nameEn}</td>
                       <td data-label={t('Category', 'ប្រភេទ')}>{row.category}</td>
                       <td className="num" data-label={t('Price', 'តម្លៃ')}>{formatUsd(row.priceUsd)}</td>
@@ -454,7 +454,7 @@ export function AdminDashboard({
                   <tr>
                     <th>{t('Received', 'ទទួល')}</th>
                     <th>{t('Lot #', 'លេខឡូត៍')}</th>
-                    <th>SKU</th>
+                    <th>{t('Barcode', 'បាកូដ')}</th>
                     <th>{t('Item', 'ទំនិញ')}</th>
                     <th>{t('Qty', 'ចំនួន')}</th>
                     <th>{t('Unit cost', 'ថ្លៃដើម')}</th>
@@ -471,7 +471,7 @@ export function AdminDashboard({
                     <tr key={row.id}>
                       <td data-label={t('Received', 'ទទួល')}>{when(row.receivedAt, lang)}</td>
                       <td data-label={t('Lot #', 'លេខឡូត៍')}>{row.batchCode}</td>
-                      <td data-label="SKU">{row.sku}</td>
+                      <td data-label={t('Barcode', 'បាកូដ')}>{row.barcode || row.sku}</td>
                       <td data-label={t('Item', 'ទំនិញ')}>{lang === 'km' ? row.nameKm : row.nameEn}</td>
                       <td className="num" data-label={t('Qty', 'ចំនួន')}>{qtyText(row.qty)}</td>
                       <td className="num" data-label={t('Unit cost', 'ថ្លៃដើម')}>{formatUsd(row.unitCostUsd)}</td>

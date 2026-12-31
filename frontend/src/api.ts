@@ -140,7 +140,7 @@ export const api = {
   },
   importStock: (filename: string, dataBase64: string) =>
     request<ActionResult<{ imported: number; errors: string[] }>>('/api/stock/receive-import', { method: 'POST', body: JSON.stringify({ filename, dataBase64 }) }),
-  addProduct: (body: Record<string, string>) => request<ActionResult<{ id: string }>>('/api/stock/product', { method: 'POST', body: JSON.stringify(body) }),
+  addProduct: (body: Record<string, string>) => request<ActionResult<{ id: string; barcode: string }>>('/api/stock/product', { method: 'POST', body: JSON.stringify(body) }),
   writeOff: (body: Record<string, string>) => request<ActionResult>('/api/stock/writeoff', { method: 'POST', body: JSON.stringify(body) }),
   setDiscount: (productId: string, kind: string, value: string) => request<ActionResult>('/api/stock/discount', { method: 'POST', body: JSON.stringify({ productId, kind, value }) }),
   promotions: () => request<ActionResult<PromotionRow[]>>('/api/promotions'),

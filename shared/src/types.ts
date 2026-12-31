@@ -109,6 +109,7 @@ export interface ProductView {
   barcode: string
   minAge: number | null
   onHand: string
+  hasPhoto: boolean
 }
 
 export interface ReceiptDoc {
@@ -178,6 +179,7 @@ export interface RecentOrder {
 export interface AdminStockRow {
   id: string
   sku: string
+  barcode: string
   nameEn: string
   nameKm: string
   category: string
@@ -239,6 +241,7 @@ export interface AdminImportRow {
   receivedAt: string
   batchCode: string
   sku: string
+  barcode: string
   nameEn: string
   nameKm: string
   qty: string
@@ -285,6 +288,7 @@ export interface StockChangeRow {
   id: string
   at: string
   sku: string
+  barcode: string
   nameEn: string
   nameKm: string
   kind: string

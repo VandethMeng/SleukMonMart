@@ -26,7 +26,7 @@ function Cashier() {
   const [query, setQuery] = useState('')
   const [qty, setQty] = useState('1')
   const [qtyFresh, setQtyFresh] = useState(true)
-  const [padTarget, setPadTarget] = useState<'qty' | 'sku'>('sku')
+  const [padTarget, setPadTarget] = useState<'qty' | 'code'>('code')
   const [selectedLineId, setSelectedLineId] = useState<string | null>(null)
   const qtyRef = useRef<HTMLInputElement>(null)
   const skuRef = useRef<HTMLInputElement>(null)
@@ -36,6 +36,8 @@ function Cashier() {
   const [age, setAge] = useState<{ id: string; nameEn: string; nameKm: string; minAge: number } | null>(null)
   const [matches, setMatches] = useState<ProductView[]>([])
   const [printAsk, setPrintAsk] = useState<{ orderId: string; ticketNo: number } | null>(null)
+  const [photos, setPhotos] = useState<Record<string, string>>({})
+  const photoIds = useRef(new Set<string>())
   const t = (en: string, km: string) => (lang === 'km' ? km : en)
   const welcomeUser = (name: string) => t(`Welcome ${name}`, `សូមស្វាគមន៍ ${name}`)
 
@@ -97,6 +99,39 @@ function Cashier() {
   }, [snap?.user?.id])
 
   useEffect(() => {
+    const needed = products.filter((product) => product.hasPhoto && !photoIds.current.has(product.id))
+    if (!needed.length) return
+    let cancelled = false
+    for (const product of needed) photoIds.current.add(product.id)
+    void Promise.all(needed.map(async (product) => [product.id, await api.photoBlob(product.id)] as const)).then((pairs) => {
+      if (cancelled) {
+        for (const [id, url] of pairs) {
+          photoIds.current.delete(id)
+          if (url) URL.revokeObjectURL(url)
+        }
+        return
+      }
+      setPhotos((prev) => {
+        const next = { ...prev }
+        for (const [id, url] of pairs) {
+          if (url) next[id] = url
+          else photoIds.current.delete(id)
+        }
+        return next
+      })
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [products])
+
+  const photosRef = useRef(photos)
+  photosRef.current = photos
+  useEffect(() => () => {
+    for (const url of Object.values(photosRef.current)) URL.revokeObjectURL(url)
+  }, [])
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!snap?.shift || tender || age) return
       if (e.key === 'F1') document.getElementById('tender-cash')?.click()
@@ -135,7 +170,7 @@ function Cashier() {
   }, [lines, selectedLineId])
 
   const focusSku = () => {
-    setPadTarget('sku')
+    setPadTarget('code')
     window.setTimeout(() => skuRef.current?.focus(), 0)
   }
 
@@ -355,9 +390,10 @@ function Cashier() {
             <ParkedSales lang={lang} parked={snap.parked} onRecall={async (id) => apply(await api.recall(id))} />
             {lines.length ? lines.map((line) => (
               <div className={`line ${line.id === selectedLineId ? 'on' : ''}`} key={line.id} onClick={() => selectLine(line)}>
+                <ProductPhoto src={photos[line.productId]} />
                 <div>
                   <b>{lang === 'km' ? line.nameKm : line.nameEn}</b>
-                  <small>{line.sku} · {formatUsd(line.unitPrice)}</small>
+                  <small>{formatUsd(line.unitPrice)}</small>
                 </div>
                 <div className="qtybtns" onClick={(event) => event.stopPropagation()}>
                   <small>{t('Qty', 'ចំនួន')}</small>
@@ -367,7 +403,7 @@ function Cashier() {
                 </div>
                 <b>{formatUsd(line.extendedUsd)}</b>
               </div>
-            )) : <p className="hint">{t('Scan, type SKU, or tap an item.', 'ស្កេន វាយ SKU ឬចុចទំនិញ។')}</p>}
+            )) : <p className="hint">{t('Scan, type barcode, or tap an item.', 'ស្កេន វាយបាកូដ ឬចុចទំនិញ។')}</p>}
             <div className="totals">
               <div>{t('Subtotal', 'សរុបរង')} {formatUsd(snap.order?.subtotalUsd || '0')}</div>
               <div>{t('Discount', 'បញ្ចុះ')} {formatUsd(snap.order?.discountUsd || '0')} {lang === 'km' ? snap.order?.promoNoteKm : snap.order?.promoNoteEn}</div>
@@ -376,12 +412,15 @@ function Cashier() {
               <div>{t('Cash due', 'ត្រូវបង់')} {formatKhr(snap.order?.dueKhrCash || '0')}</div>
             </div>
             <div className="quick">
-              {products.slice(0, 8).map((product) => (
+              {products.map((product) => (
                 <button key={product.id} disabled={Number(product.onHand) <= 0} onClick={async () => afterAdd(await api.add(product.id, nextAddQty), product.id)}>
-                  <b>{lang === 'km' ? product.nameKm : product.nameEn}</b>
-                  <small>{formatUsd(product.salePrice || product.unitPrice)} · {Number(product.onHand) <= 0 ? t('Out of stock', 'អស់ស្តុក') : `${product.onHand} ${t('left', 'នៅសល់')}`}</small>
-                  {product.discountKind && product.discountKind !== 'none' ? <small>{product.discountKind === 'percent' ? `${Number(product.discountValue)}% ${t('off', 'បញ្ចុះ')}` : `${formatUsd(product.discountValue)} ${t('off', 'បញ្ចុះ')}`}</small> : null}
-                  {!selectedLine && Number(nextAddQty) !== 1 ? <small>{t(`Add ${nextAddQty}`, `បន្ថែម ${nextAddQty}`)}</small> : null}
+                  <ProductPhoto src={photos[product.id]} />
+                  <span>
+                    <b>{lang === 'km' ? product.nameKm : product.nameEn}</b>
+                    <small>{formatUsd(product.salePrice || product.unitPrice)} · {Number(product.onHand) <= 0 ? t('Out of stock', 'អស់ស្តុក') : `${product.onHand} ${t('left', 'នៅសល់')}`}</small>
+                    {product.discountKind && product.discountKind !== 'none' ? <small>{product.discountKind === 'percent' ? `${Number(product.discountValue)}% ${t('off', 'បញ្ចុះ')}` : `${formatUsd(product.discountValue)} ${t('off', 'បញ្ចុះ')}`}</small> : null}
+                    {!selectedLine && Number(nextAddQty) !== 1 ? <small>{t(`Add ${nextAddQty}`, `បន្ថែម ${nextAddQty}`)}</small> : null}
+                  </span>
                 </button>
               ))}
             </div>
@@ -414,14 +453,14 @@ function Cashier() {
               {t('Set qty', 'កំណត់ចំនួន')}
             </button>
             <label className="pad-label">
-              {t('SKU', 'SKU')}
+              {t('Barcode', 'បាកូដ')}
               <input
                 ref={skuRef}
                 autoFocus
                 value={query}
-                placeholder={t('Scan or type SKU', 'ស្កេន ឬវាយ SKU')}
-                onFocus={() => setPadTarget('sku')}
-                onClick={() => setPadTarget('sku')}
+                placeholder={t('Scan or type barcode', 'ស្កេន ឬវាយបាកូដ')}
+                onFocus={() => setPadTarget('code')}
+                onClick={() => setPadTarget('code')}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={async (e) => {
                   if (e.key !== 'Enter') return
@@ -431,7 +470,7 @@ function Cashier() {
                 }}
               />
             </label>
-            <p className="hint">{padTarget === 'qty' ? t('Pad: qty', 'បន្ទះ៖ ចំនួន') : t('Pad: SKU', 'បន្ទះ៖ SKU')}</p>
+            <p className="hint">{padTarget === 'qty' ? t('Pad: qty', 'បន្ទះ៖ ចំនួន') : t('Pad: barcode', 'បន្ទះ៖ បាកូដ')}</p>
             <div className="keys pad-keys">
               {['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0'].map((key) => (
                 <button
@@ -524,7 +563,10 @@ function Cashier() {
           <div className="modal">
             <h2>{t('Choose item', 'ជ្រើសទំនិញ')}</h2>
             {matches.map((product) => (
-              <button key={product.id} className="wide" onClick={async () => { afterAdd(await api.add(product.id, nextAddQty), product.id); setMatches([]) }}>{product.nameEn}</button>
+              <button key={product.id} className="wide match-item" onClick={async () => { afterAdd(await api.add(product.id, nextAddQty), product.id); setMatches([]) }}>
+                <ProductPhoto src={photos[product.id]} />
+                <span>{lang === 'km' ? product.nameKm : product.nameEn}</span>
+              </button>
             ))}
             <button className="wide ghost" onClick={() => setMatches([])}>{t('Cancel', 'បោះបង់')}</button>
           </div>
@@ -715,16 +757,16 @@ function StockPanel({ lang, onToast }: { lang: Lang; onToast: (s: string) => voi
       />
       <div className="table-scroll">
         <table className="table">
-          <thead><tr><th>SKU</th><th>Item</th><th>On hand</th><th>Expiry</th><th></th></tr></thead>
+          <thead><tr><th>{lang === 'km' ? 'បាកូដ' : 'Barcode'}</th><th>Item</th><th>On hand</th><th>Expiry</th><th></th></tr></thead>
           <tbody>
             {rows.map((row) => (
               <tr key={String(row.id)}>
-                <td data-label="SKU">{row.sku}</td>
+                <td data-label={lang === 'km' ? 'បាកូដ' : 'Barcode'}>{row.barcode || row.sku}</td>
                 <td data-label={lang === 'km' ? 'ទំនិញ' : 'Item'}>{lang === 'km' ? row.name_km : row.name_en}</td>
                 <td data-label={lang === 'km' ? 'នៅសល់' : 'On hand'}>{row.on_hand}</td>
                 <td data-label={lang === 'km' ? 'ផុតកំណត់' : 'Expiry'}>{row.next_expiry}</td>
                 <td data-label="">
-                  <button onClick={async () => { const r = await api.label(String(row.id)); onToast(r.ok ? r.toast || 'Label' : r.error) }}>Label</button>
+                  <button onClick={async () => { const r = await api.label(String(row.id)); onToast(r.ok ? r.toast || 'Label' : r.error) }}>{lang === 'km' ? 'បោះពុម្ពស្លាក' : 'Print label'}</button>
                 </td>
               </tr>
             ))}
@@ -818,4 +860,8 @@ function ReportPanel({ lang, canRefund }: { lang: Lang; canRefund: boolean }) {
       ))}
     </section>
   )
+}
+
+function ProductPhoto({ src }: { src?: string }) {
+  return src ? <img className="item-photo" src={src} alt="" /> : <span className="item-photo empty" aria-hidden="true" />
 }

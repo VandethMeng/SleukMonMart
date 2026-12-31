@@ -375,9 +375,9 @@ export class PosService {
         `SELECT p.*, b.barcode,
           (SELECT COALESCE(SUM(CAST(qty AS REAL)), 0) FROM stock_movements m WHERE m.product_id = p.id) AS on_hand
          FROM products p JOIN product_barcodes b ON b.product_id = p.id
-         WHERE p.name_en LIKE ? OR p.name_km LIKE ? OR p.sku LIKE ? LIMIT 8`
+         WHERE p.name_en LIKE ? OR p.name_km LIKE ? OR p.sku LIKE ? OR b.barcode LIKE ? LIMIT 8`
       )
-      .all(like, like, like) as Row[]).map(productRow)
+      .all(like, like, like, like) as Row[]).map(productRow)
     if (matches.length === 1) return this.addProduct(matches[0].id, qtyRaw, false)
     return { ok: false, error: matches.length ? 'Choose an item' : 'Item not found', code: 'MATCHES', matches, snapshot: this.snapshot() }
   }
@@ -951,6 +951,7 @@ export class PosService {
     const rows = this.db
       .prepare(
         `SELECT p.id, p.sku, p.name_en, p.name_km, p.category, p.list_price, p.reorder_point,
+          COALESCE((SELECT barcode FROM product_barcodes WHERE product_id = p.id LIMIT 1), p.sku) AS barcode,
           COALESCE((SELECT SUM(CAST(qty AS REAL)) FROM stock_movements m WHERE m.product_id = p.id), 0) AS on_hand,
           (SELECT b.expiry_date FROM inventory_batches b WHERE b.product_id = p.id AND b.status = 'active' ORDER BY (b.expiry_date IS NULL), b.expiry_date LIMIT 1) AS next_expiry,
           COALESCE(s.name, '') AS supplier_name, COALESCE(s.phone, '') AS supplier_phone
@@ -964,6 +965,7 @@ export class PosService {
       data: rows.map((row) => ({
         id: row.id,
         sku: row.sku,
+        barcode: row.barcode,
         nameEn: row.name_en,
         nameKm: row.name_km,
         category: row.category,
@@ -1040,7 +1042,7 @@ export class PosService {
     const rows = this.db
       .prepare(
         `SELECT b.id, b.received_at, b.batch_code, b.expiry_date, b.unit_cost_usd, b.sell_price_usd, p.list_price,
-          p.sku, p.name_en, p.name_km,
+          p.sku, COALESCE((SELECT barcode FROM product_barcodes WHERE product_id = p.id LIMIT 1), p.sku) AS barcode, p.name_en, p.name_km,
           COALESCE((SELECT SUM(CAST(m.qty AS REAL)) FROM stock_movements m WHERE m.batch_id = b.id AND m.movement_type = 'grn'), 0) AS qty,
           COALESCE((SELECT u.display_name FROM stock_movements m JOIN users u ON u.id = m.created_by WHERE m.batch_id = b.id AND m.movement_type = 'grn' LIMIT 1), '') AS received_by,
           COALESCE(s.name, '') AS supplier_name, COALESCE(s.phone, '') AS supplier_phone
@@ -1061,6 +1063,7 @@ export class PosService {
         receivedAt: row.received_at,
         batchCode: row.batch_code || '',
         sku: row.sku,
+        barcode: row.barcode,
         nameEn: row.name_en,
         nameKm: row.name_km,
         qty: fixed(lineQty, 3),
@@ -1235,6 +1238,7 @@ export class PosService {
     const rows = this.db
       .prepare(
         `SELECT m.id, m.occurred_at, m.movement_type, m.qty, p.sku, p.name_en, p.name_km,
+          COALESCE((SELECT barcode FROM product_barcodes WHERE product_id = p.id LIMIT 1), p.sku) AS barcode,
           COALESCE(u.display_name, m.created_by) AS actor
          FROM stock_movements m
          JOIN products p ON p.id = m.product_id
@@ -1251,6 +1255,7 @@ export class PosService {
         id: row.id,
         at: row.occurred_at,
         sku: row.sku,
+        barcode: row.barcode,
         nameEn: row.name_en,
         nameKm: row.name_km,
         kind: row.movement_type,
@@ -1361,18 +1366,19 @@ export class PosService {
     if (!gate.ok) return gate
     const rows = this.db
       .prepare(
-        `SELECT p.sku, p.list_price, COALESCE(s.name, '') AS supplier_name
+        `SELECT COALESCE((SELECT barcode FROM product_barcodes WHERE product_id = p.id LIMIT 1), p.sku) AS barcode,
+                p.list_price, COALESCE(s.name, '') AS supplier_name
          FROM products p LEFT JOIN suppliers s ON s.id = p.supplier_id
-         WHERE p.active = 1 ORDER BY p.sku`
+         WHERE p.active = 1 ORDER BY p.name_en`
       )
-      .all() as { sku: string; list_price: string; supplier_name: string }[]
+      .all() as { barcode: string; list_price: string; supplier_name: string }[]
     return {
       ok: true,
       snapshot: this.snapshot(),
       data: {
         title: 'Stock import',
-        headers: ['SKU', 'Quantity', 'Selling price', 'Unit cost', 'Expiry', 'Supplier'],
-        rows: rows.map((row) => [row.sku, '', row.list_price, '', '', row.supplier_name])
+        headers: ['Barcode', 'Quantity', 'Selling price', 'Unit cost', 'Expiry', 'Supplier'],
+        rows: rows.map((row) => [row.barcode, '', row.list_price, '', '', row.supplier_name])
       }
     }
   }
@@ -1390,28 +1396,28 @@ export class PosService {
     if (table.length < 2) return { ok: false, error: 'Excel file has no stock rows', snapshot: this.snapshot() }
     const headers = table[0].map((cell) => cell.trim().toLowerCase())
     const col = (...names: string[]) => headers.findIndex((header) => names.includes(header))
-    const skuCol = col('sku')
+    const codeCol = col('barcode', 'sku')
     const qtyCol = col('quantity', 'qty')
     const priceCol = col('selling price', 'price', 'sell price')
     const costCol = col('unit cost', 'cost')
     const expiryCol = col('expiry', 'expiry date')
     const supplierCol = col('supplier', 'supplier name')
-    if (skuCol < 0 || qtyCol < 0 || priceCol < 0 || supplierCol < 0) {
-      return { ok: false, error: 'Excel needs columns: SKU, Quantity, Selling price, Supplier', snapshot: this.snapshot() }
+    if (codeCol < 0 || qtyCol < 0 || priceCol < 0 || supplierCol < 0) {
+      return { ok: false, error: 'Excel needs columns: Barcode, Quantity, Selling price, Supplier', snapshot: this.snapshot() }
     }
     const pending: { productId: string; qty: string; cost: string; price: string; expiry: string; supplierId: string; line: number }[] = []
     const errors: string[] = []
     table.slice(1).forEach((row, index) => {
       const line = index + 2
-      const sku = String(row[skuCol] || '').trim()
+      const code = String(row[codeCol] || '').trim()
       const qty = String(row[qtyCol] || '').trim()
-      if (!sku && !qty) return
+      if (!code && !qty) return
       if (!qty) return
-      const product = this.db.prepare('SELECT id, list_price, supplier_id FROM products WHERE sku = ? AND active = 1').get(sku) as
+      const product = this.findProductByCode(code) as
         | { id: string; list_price: string; supplier_id: string | null }
         | undefined
       if (!product) {
-        errors.push(`Row ${line}: unknown SKU ${sku || '(blank)'}`)
+        errors.push(`Row ${line}: unknown barcode ${code || '(blank)'}`)
         return
       }
       const supplierName = String(row[supplierCol] || '').trim()
@@ -1445,7 +1451,7 @@ export class PosService {
   }
 
   createProduct(input: {
-    sku: string
+    sku?: string
     nameEn: string
     nameKm: string
     category: string
@@ -1456,18 +1462,18 @@ export class PosService {
     expiry: string
     batchCode?: string
     supplierId: string
-  }): ActionResult<{ id: string }> {
+  }): ActionResult<{ id: string; barcode: string }> {
     const gate = this.need('stock.grn')
     if (!gate.ok) return gate
-    const sku = input.sku.trim().toUpperCase()
     const nameEn = input.nameEn.trim()
     const nameKm = input.nameKm.trim() || nameEn
-    if (!sku || !nameEn) return { ok: false, error: 'SKU and name are required' }
+    if (!nameEn) return { ok: false, error: 'Name is required' }
     const supplier = this.requireSupplier(input.supplierId)
     if (!supplier.ok) return supplier
-    if (this.db.prepare('SELECT id FROM products WHERE sku = ?').get(sku)) return { ok: false, error: 'SKU already exists' }
-    const barcode = input.barcode.trim() || `2${Date.now()}`.slice(0, 13)
+    const barcode = input.barcode.trim() || this.nextBarcode()
     if (this.db.prepare('SELECT barcode FROM product_barcodes WHERE barcode = ?').get(barcode)) return { ok: false, error: 'Barcode already exists' }
+    if (this.db.prepare('SELECT id FROM products WHERE sku = ?').get(barcode)) return { ok: false, error: 'Barcode already exists' }
+    const sku = barcode
     const qty = dec(input.qty || '0')
     if (qty.lt(0)) return { ok: false, error: 'Quantity cannot be negative' }
     if (dec(input.price || '0').lte(0)) return { ok: false, error: 'Selling price is required' }
@@ -1481,7 +1487,7 @@ export class PosService {
            VALUES (?, ?, ?, ?, ?, ?, '0', NULL, '0', 'USD', ?)`
         )
         .run(id, sku, nameEn, nameKm, input.category.trim() || 'Grocery', fixed(dec(input.price || '0'), 4), input.supplierId)
-      this.db.prepare('INSERT INTO product_barcodes (barcode, product_id, symbology) VALUES (?, ?, ?)').run(barcode, id, 'code128')
+      this.db.prepare('INSERT INTO product_barcodes (barcode, product_id, symbology) VALUES (?, ?, ?)').run(barcode, id, /^\d{13}$/.test(barcode) ? 'ean13' : 'code128')
       if (qty.gt(0)) {
         const batchId = randomUUID()
         lot = this.nextLot(id, sku)
@@ -1504,7 +1510,7 @@ export class PosService {
       this.audit('stock.product', 'product', id, input)
     })
     this.bump()
-    return { ok: true, snapshot: this.snapshot(), toast: lot ? `Item added · lot ${lot}` : 'Item added', data: { id } }
+    return { ok: true, snapshot: this.snapshot(), toast: lot ? `Item added · barcode ${barcode} · lot ${lot}` : `Item added · barcode ${barcode}`, data: { id, barcode } }
   }
 
   async saveProductPhoto(productId: string, mime: string, dataBase64: string): Promise<ActionResult> {
@@ -1645,7 +1651,6 @@ export class PosService {
         const status = onHand.lte(0) ? 'Out of stock' : onHand.lte(dec(row.reorder_point)) ? 'Low' : 'OK'
         return [
           this.photoJpeg(String(row.id)) ? 'Photo' : '',
-          String(row.sku),
           String(row.name_en),
           String(row.name_km),
           String(row.category),
@@ -1675,7 +1680,6 @@ export class PosService {
         photos,
         headers: [
           'Photo',
-          'SKU',
           'Name EN',
           'Name KM',
           'Category',
@@ -1739,27 +1743,33 @@ export class PosService {
   async printLabel(productId: string, copies: number): Promise<ActionResult> {
     const gate = this.need('label.print')
     if (!gate.ok) return gate
-    const product = this.db.prepare('SELECT p.*, b.barcode FROM products p JOIN product_barcodes b ON b.product_id = p.id WHERE p.id = ?').get(productId) as Row
+    const product = this.db.prepare('SELECT p.*, b.barcode FROM products p LEFT JOIN product_barcodes b ON b.product_id = p.id WHERE p.id = ?').get(productId) as Row | undefined
+    if (!product) return { ok: false, error: 'Unknown product', snapshot: this.snapshot() }
+    let barcode = String(product.barcode || '')
+    if (!barcode) {
+      barcode = this.nextBarcode()
+      this.db.prepare('INSERT INTO product_barcodes (barcode, product_id, symbology) VALUES (?, ?, ?)').run(barcode, productId, 'ean13')
+    }
     const { zplLabel, tsplLabel } = await import('@sleuk/shared/escpos.ts')
     const zpl = zplLabel({
       widthDots: 399,
       heightDots: 240,
-      sku: product.sku,
+      sku: barcode,
       name: product.name_en,
-      code: product.barcode,
+      code: barcode,
       price: dec(product.list_price).toFixed(2),
       expiry: ''
     })
-    const tspl = tsplLabel({ sku: product.sku, code: product.barcode, price: dec(product.list_price).toFixed(2) })
+    const tspl = tsplLabel({ sku: barcode, code: barcode, price: dec(product.list_price).toFixed(2) })
     this.db
       .prepare(
         `INSERT INTO barcode_labels (id, product_id, symbology, payload, width_mm, height_mm, copies, language, body, created_at)
          VALUES (?, ?, 'ean13', ?, 50, 30, ?, 'zpl', ?, ?)`
       )
-      .run(randomUUID(), productId, product.barcode, copies, zpl, new Date().toISOString())
+      .run(randomUUID(), productId, barcode, copies, zpl, new Date().toISOString())
     await this.hw.label(zpl + '\n' + tspl)
     this.bump()
-    return { ok: true, snapshot: this.snapshot(), toast: `Label sent ×${copies}` }
+    return { ok: true, snapshot: this.snapshot(), toast: `Label sent ×${copies} · ${barcode}` }
   }
 
   async setSim(sim: EdcSim): Promise<ActionResult> {
@@ -1962,6 +1972,36 @@ export class PosService {
     return dec(row.n)
   }
 
+  private findProductByCode(code: string): Row | undefined {
+    const value = code.trim()
+    if (!value) return undefined
+    return this.db
+      .prepare(
+        `SELECT p.* FROM products p
+         LEFT JOIN product_barcodes b ON b.product_id = p.id
+         WHERE p.active = 1 AND (b.barcode = ? OR upper(p.sku) = upper(?))
+         LIMIT 1`
+      )
+      .get(value, value) as Row | undefined
+  }
+
+  private nextBarcode(): string {
+    for (let i = 0; i < 30; i++) {
+      const base = `20${String(Date.now() + i).slice(-10)}`.padStart(12, '0').slice(0, 12)
+      let sum = 0
+      for (let n = 0; n < 12; n++) sum += Number(base[n]) * (n % 2 === 0 ? 1 : 3)
+      const code = base + String((10 - (sum % 10)) % 10)
+      const taken = this.db.prepare('SELECT barcode FROM product_barcodes WHERE barcode = ?').get(code)
+        || this.db.prepare('SELECT id FROM products WHERE sku = ?').get(code)
+      if (!taken) return code
+    }
+    const digits = randomUUID().replace(/\D/g, '').padEnd(10, '0').slice(0, 10)
+    const base = `20${digits}`
+    let sum = 0
+    for (let n = 0; n < 12; n++) sum += Number(base[n]) * (n % 2 === 0 ? 1 : 3)
+    return base + String((10 - (sum % 10)) % 10)
+  }
+
   private nextLot(productId: string, sku: string): string {
     const rows = this.db.prepare('SELECT batch_code FROM inventory_batches WHERE product_id = ?').all(productId) as { batch_code: string | null }[]
     const used = new Set(rows.map((row) => row.batch_code || ''))
@@ -2106,9 +2146,10 @@ export class PosService {
   savePromotion(input: { id?: string; sku: string; buyQty: string; saveUsd: string; nameEn: string; nameKm: string; active?: boolean }): ActionResult {
     const gate = this.need('promo.manage')
     if (!gate.ok) return gate
-    const sku = input.sku.trim().toUpperCase()
-    const product = this.db.prepare('SELECT sku, name_en, name_km FROM products WHERE sku = ? AND active = 1').get(sku) as Row | undefined
+    const code = input.sku.trim()
+    const product = this.findProductByCode(code) as Row | undefined
     if (!product) return { ok: false, error: 'Choose a product for this promotion' }
+    const sku = String(product.sku)
     const buyQty = dec(input.buyQty || '0')
     const saveUsd = dec(input.saveUsd || '0')
     if (buyQty.lt(1) || !buyQty.isInteger()) return { ok: false, error: 'Buy quantity must be a whole number of 1 or more' }
@@ -2540,7 +2581,8 @@ function productRow(row: Row): ProductView {
     priceCurrency: 'USD',
     barcode: row.barcode,
     minAge: row.min_age,
-    onHand: String(row.on_hand)
+    onHand: String(row.on_hand),
+    hasPhoto: Boolean(row.photo_file)
   }
 }
 

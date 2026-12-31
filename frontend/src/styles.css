@@ -229,7 +229,7 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
 .ticket-head h2 { margin: 0 0 4px; font-size: 20px; }
 .line {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: 48px minmax(0, 1fr) auto auto;
   gap: 8px;
   align-items: center;
   padding: 8px;
@@ -237,6 +237,15 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
   border-radius: 10px;
   cursor: pointer;
 }
+.item-photo {
+  width: 48px;
+  height: 48px;
+  object-fit: cover;
+  border-radius: 10px;
+  background: #efe6d4;
+  display: block;
+}
+.item-photo.empty { background: #efe6d4; }
 .line.on { background: #fff8ea; outline: 2px solid var(--gold); }
 .line b { display: block; }
 .line small { color: var(--muted); }
@@ -258,19 +267,22 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
 .set-qty { background: var(--gold); color: #1b1408; }
 .totals { margin-top: 10px; display: grid; gap: 4px; }
 .totals .grand { font-size: 28px; font-weight: 700; color: var(--green-2); }
-.quick { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+.quick { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 10px; max-height: 46vh; overflow: auto; }
 .quick button {
-  min-height: 72px;
+  min-height: 76px;
   text-align: left;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 2px;
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
   box-shadow: 0 1px 0 rgba(16, 33, 25, 0.04);
 }
+.quick .item-photo { width: 56px; height: 56px; }
+.quick button span { display: grid; gap: 2px; min-width: 0; }
 .quick button:hover { border-color: var(--gold); }
 .quick small { color: var(--muted); }
 .quick button:disabled { opacity: 0.55; cursor: not-allowed; }
+.match-item { display: flex; align-items: center; justify-content: flex-start; gap: 10px; text-align: left; }
 .pad input, .card input, .modal input, .modal select {
   width: 100%;
   min-height: 52px;
@@ -723,7 +735,7 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
   .sale { padding: 10px; }
   .sale .pad { order: -1; }
   .ticket, .pad { padding: 12px; border-radius: 14px; }
-  .line { grid-template-columns: minmax(0, 1fr) auto; }
+  .line { grid-template-columns: 48px minmax(0, 1fr) auto; }
   .line .qtybtns { grid-column: 1 / -1; justify-content: space-between; }
   .quick button { min-height: 78px; }
   .admin, .stock { padding: 12px 10px 24px; }

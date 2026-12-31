@@ -328,7 +328,7 @@ app.post('/api/stock/receive-import', async (req) => {
 
 app.post('/api/stock/product', async (req) => {
   const body = req.body as {
-    sku: string
+    sku?: string
     nameEn: string
     nameKm: string
     category: string

@@ -41,7 +41,7 @@ function readFile(file: File): Promise<string> {
 }
 
 const emptyReceive = { productId: '', qty: '', cost: '', price: '', expiry: '', supplierId: '' }
-const emptyItem = { sku: '', nameEn: '', nameKm: '', category: 'Grocery', price: '', barcode: '', qty: '', cost: '', expiry: '', supplierId: '' }
+const emptyItem = { nameEn: '', nameKm: '', category: 'Grocery', price: '', barcode: '', qty: '', cost: '', expiry: '', supplierId: '' }
 const emptySupplier = { id: '', name: '', contactName: '', phone: '', email: '', address: '', notes: '' }
 
 function when(value: string): string {
@@ -178,7 +178,7 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
       >
         <h2>{t('Scan barcode', 'ស្កេនបាកូដ')}</h2>
         <div className="scan-row">
-          <label>{t('Barcode or SKU', 'បាកូដ ឬ SKU')}
+          <label>{t('Barcode', 'បាកូដ')}
             <input
               ref={scanRef}
               value={scan}
@@ -239,7 +239,7 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
             required
           >
             <option value="">{t('Choose item', 'ជ្រើសទំនិញ')}</option>
-            {stock.map((row) => <option key={row.id} value={row.id}>{row.sku} · {lang === 'km' ? row.nameKm : row.nameEn}</option>)}
+            {stock.map((row) => <option key={row.id} value={row.id}>{row.barcode || row.sku} · {lang === 'km' ? row.nameKm : row.nameEn}</option>)}
           </select>
         </label>
         <label>{t('Quantity', 'ចំនួន')}<input value={receive.qty} onChange={(e) => setReceive({ ...receive, qty: e.target.value })} required /></label>
@@ -279,7 +279,7 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
         <label className="wide-field">{t('Excel file', 'ឯកសារ Excel')}
           <input type="file" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" onChange={(e) => setImportFile(e.target.files?.[0] || null)} />
         </label>
-        <p className="hint">{t('Fill Quantity, then import. SKU must already exist. Lot no. is automatic.', 'បំពេញចំនួន រួចនាំចូល។ SKU ត្រូវមានរួច។ លេខឡូត៍ស្វ័យប្រវត្តិ។')}</p>
+        <p className="hint">{t('Fill Quantity, then import. Barcode must already exist. Lot no. is automatic.', 'បំពេញចំនួន រួចនាំចូល។ បាកូដត្រូវមានរួច។ លេខឡូត៍ស្វ័យប្រវត្តិ។')}</p>
         <div className="form-actions">
           <button type="button" className="ghost" onClick={() => void api.receiveTemplate().then((result) => { if (!result.ok) setError(result.error) })}>{t('Download template', 'ទាញគំរូ')}</button>
           <button type="submit">{t('Import Excel', 'នាំចូល Excel')}</button>
@@ -290,28 +290,38 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
         onSubmit={async (event) => {
           event.preventDefault()
           const result = await api.addProduct(item)
-          if (result.ok && newPhoto && result.data && typeof result.data === 'object' && 'id' in result.data) {
+          if (!result.ok) {
+            setNotice('')
+            setError(result.error)
+            return
+          }
+          const created = result.data && typeof result.data === 'object' ? result.data : null
+          let notice = result.toast || (created?.barcode ? `Item added · barcode ${created.barcode}` : 'Item added')
+          if (newPhoto && created?.id) {
             const photo = await readPhoto(newPhoto)
-            const uploaded = await api.uploadPhoto(String(result.data.id), photo.mime, photo.dataBase64)
-            setNotice(uploaded.ok ? 'Item added with photo' : uploaded.error)
-          } else {
-            setNotice(result.ok ? result.toast || 'Item added' : result.error)
+            const uploaded = await api.uploadPhoto(created.id, photo.mime, photo.dataBase64)
+            if (!uploaded.ok) notice = uploaded.error
           }
-          if (result.ok) {
-            setItem(emptyItem)
-            setNewPhoto(null)
-            load()
-            focusScan()
+          if (created?.id && perms.includes('label.print')) {
+            const printed = await api.label(created.id)
+            notice = printed.ok
+              ? `${notice} · ${t('Label ready to print', 'ស្លាករួចសម្រាប់បោះពុម្ព')}`
+              : `${notice} · ${printed.error}`
           }
+          setError('')
+          setNotice(notice)
+          setItem(emptyItem)
+          setNewPhoto(null)
+          load()
+          focusScan()
         }}
       >
         <h2>{t('Add new item', 'បន្ថែមទំនិញថ្មី')}</h2>
-        <label>SKU<input value={item.sku} onChange={(e) => setItem({ ...item, sku: e.target.value })} required /></label>
+        <label>{t('Barcode', 'បាកូដ')}<input value={item.barcode} onChange={(e) => setItem({ ...item, barcode: e.target.value })} placeholder={t('Leave blank to generate', 'ទុកទទេដើម្បីបង្កើត')} /></label>
         <label>{t('Name', 'ឈ្មោះ')}<input ref={nameRef} value={item.nameEn} onChange={(e) => setItem({ ...item, nameEn: e.target.value })} required /></label>
         <label>{t('Khmer name', 'ឈ្មោះខ្មែរ')}<input value={item.nameKm} onChange={(e) => setItem({ ...item, nameKm: e.target.value })} /></label>
         <label>{t('Category', 'ប្រភេទ')}<input value={item.category} onChange={(e) => setItem({ ...item, category: e.target.value })} /></label>
         <label>{t('Price', 'តម្លៃ')}<input value={item.price} onChange={(e) => setItem({ ...item, price: e.target.value })} required /></label>
-        <label>{t('Barcode', 'បាកូដ')}<input value={item.barcode} onChange={(e) => setItem({ ...item, barcode: e.target.value })} /></label>
         <label>{t('Opening qty', 'ចំនួនដើម')}<input value={item.qty} onChange={(e) => setItem({ ...item, qty: e.target.value })} /></label>
         <label>{t('Unit cost', 'ថ្លៃដើម')}<input value={item.cost} onChange={(e) => setItem({ ...item, cost: e.target.value })} /></label>
         <label>{t('Expiry', 'ផុតកំណត់')}<input type="date" value={item.expiry} onChange={(e) => setItem({ ...item, expiry: e.target.value })} /></label>
@@ -322,7 +332,7 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
           </select>
         </label>
         <label className="wide-field">{t('Product photo', 'រូបទំនិញ')}<input type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => setNewPhoto(e.target.files?.[0] || null)} /></label>
-        <p className="hint">{t('Lot no. is automatic.', 'លេខឡូត៍ស្វ័យប្រវត្តិ។')}</p>
+        <p className="hint">{t('Blank barcode is generated. After add, print the label and stick it on the product. Lot no. is automatic.', 'បាកូដទទេនឹងបង្កើតស្វ័យប្រវត្តិ។ បន្ទាប់ពីបន្ថែម បោះពុម្ពស្លាកហើយបិទលើទំនិញ។ លេខឡូត៍ស្វ័យប្រវត្តិ។')}</p>
         <div className="form-actions">
           <button type="submit">{t('Add item', 'បន្ថែមទំនិញ')}</button>
         </div>
@@ -392,7 +402,6 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
           <thead>
             <tr>
               <th>{t('Photo', 'រូប')}</th>
-              <th>SKU</th>
               <th>{t('Barcode', 'បាកូដ')}</th>
               <th>{t('Item', 'ទំនិញ')}</th>
               <th>{t('On hand', 'នៅសល់')}</th>
@@ -400,6 +409,7 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
               {perms.includes('product.discount') ? <th>{t('Discount', 'បញ្ចុះ')}</th> : null}
               <th>{t('Supplier', 'អ្នកផ្គត់ផ្គង់')}</th>
               <th>{t('Phone', 'ទូរស័ព្ទ')}</th>
+              {perms.includes('label.print') ? <th>{t('Label', 'ស្លាក')}</th> : null}
               {perms.includes('stock.writeoff') ? <th>{t('Write off', 'កាត់ស្តុក')}</th> : null}
               {perms.includes('stock.count') ? <th>{t('Count', 'រាប់')}</th> : null}
             </tr>
@@ -426,7 +436,6 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
                     ) : null}
                   </div>
                 </td>
-                <td data-label="SKU">{row.sku}</td>
                 <td data-label={t('Barcode', 'បាកូដ')}>{row.barcode || '—'}</td>
                 <td data-label={t('Item', 'ទំនិញ')}>{lang === 'km' ? row.nameKm : row.nameEn}</td>
                 <td className="num" data-label={t('On hand', 'នៅសល់')}>{row.onHand}</td>
@@ -459,6 +468,16 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
                 ) : null}
                 <td data-label={t('Supplier', 'អ្នកផ្គត់ផ្គង់')}>{row.supplierName || '—'}</td>
                 <td data-label={t('Phone', 'ទូរស័ព្ទ')}>{row.supplierPhone || '—'}</td>
+                {perms.includes('label.print') ? (
+                  <td data-label="">
+                    <button onClick={async () => {
+                      const result = await api.label(row.id)
+                      setNotice(result.ok ? `${result.toast || 'Label'} · ${row.barcode || ''}` : result.error)
+                      setError(result.ok ? '' : result.error)
+                      if (result.ok) load()
+                    }}>{t('Print label', 'បោះពុម្ពស្លាក')}</button>
+                  </td>
+                ) : null}
                 {perms.includes('stock.writeoff') ? (
                   <td data-label="">
                     <button onClick={async () => {
@@ -490,7 +509,7 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
           <thead>
             <tr>
               <th>{t('When', 'ពេល')}</th>
-              <th>SKU</th>
+              <th>{t('Barcode', 'បាកូដ')}</th>
               <th>{t('Item', 'ទំនិញ')}</th>
               <th>{t('Change', 'ការផ្លាស់ប្តូរ')}</th>
               <th>{t('Qty', 'ចំនួន')}</th>
@@ -501,7 +520,7 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
             {changes.map((row) => (
               <tr key={row.id}>
                 <td data-label={t('When', 'ពេល')}>{when(row.at)}</td>
-                <td data-label="SKU">{row.sku}</td>
+                <td data-label={t('Barcode', 'បាកូដ')}>{row.barcode || row.sku}</td>
                 <td data-label={t('Item', 'ទំនិញ')}>{lang === 'km' ? row.nameKm : row.nameEn}</td>
                 <td data-label={t('Change', 'ការផ្លាស់ប្តូរ')}>{kindLabel(row.kind, lang)}</td>
                 <td data-label={t('Qty', 'ចំនួន')}>{row.qty}</td>
