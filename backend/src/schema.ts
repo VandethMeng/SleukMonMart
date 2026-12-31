@@ -449,7 +449,6 @@ export function migrate(db: Sql): void {
   migrateAbaPermissions(db)
   ensureRoleLogins(db, !hadUsername)
   ensureSuppliers(db)
-  ensurePromotions(db)
 }
 
 function seed(db: Sql): void {
@@ -540,6 +539,14 @@ function seed(db: Sql): void {
   db.prepare(
     `INSERT INTO promotions (id, name_en, name_km, sku, buy_qty, save_usd) VALUES (?, ?, ?, ?, ?, ?)`
   ).run('promo-water', '2 waters save $0.10', 'ទឹក ២ បញ្ចុះ $0.10', 'WTR-500', '2', '0.1000')
+  db.prepare(
+    `INSERT INTO promotions (id, name_en, name_km, sku, buy_qty, save_usd) VALUES (?, ?, ?, ?, ?, ?)`
+  ).run('promo-cola', '2 colas save $0.05', 'កូកា ២ បញ្ចុះ $0.05', 'COLA-330', '2', '0.0500')
+  const insertSupplier = db.prepare(
+    `INSERT INTO suppliers (id, name, contact_name, phone, email, address, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+  insertSupplier.run('sup-pp-wholesale', 'Phnom Penh Wholesale', 'Sok Dara', '012 345 678', 'wholesale@example.com', 'Phnom Penh', 'Drinks and grocery', now)
+  insertSupplier.run('sup-fresh-farm', 'Fresh Farm Supply', 'Chantha Lim', '098 765 432', 'fresh@example.com', 'Kandal', 'Bread, eggs, and fresh goods', now)
 }
 
 function uniqueUsername(db: Sql, base: string, exceptId = ''): string {
@@ -599,22 +606,7 @@ function ensureRoleLogins(db: Sql, resetStaff: boolean): void {
   }
 }
 
-function ensurePromotions(db: Sql): void {
-  db.prepare(
-    `INSERT OR IGNORE INTO promotions (id, name_en, name_km, sku, buy_qty, save_usd, active) VALUES (?, ?, ?, ?, ?, ?, 1)`
-  ).run('promo-cola', '2 colas save $0.05', 'កូកា ២ បញ្ចុះ $0.05', 'COLA-330', '2', '0.0500')
-}
-
 function ensureSuppliers(db: Sql): void {
-  const row = db.prepare('SELECT COUNT(*) AS n FROM suppliers').get() as { n: number }
-  if (row.n === 0) {
-    const at = new Date().toISOString()
-    const insert = db.prepare(
-      `INSERT INTO suppliers (id, name, contact_name, phone, email, address, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    insert.run('sup-pp-wholesale', 'Phnom Penh Wholesale', 'Sok Dara', '012 345 678', 'wholesale@example.com', 'Phnom Penh', 'Drinks and grocery', at)
-    insert.run('sup-fresh-farm', 'Fresh Farm Supply', 'Chantha Lim', '098 765 432', 'fresh@example.com', 'Kandal', 'Bread, eggs, and fresh goods', at)
-  }
   const wholesale = db.prepare(`SELECT id FROM suppliers WHERE id = 'sup-pp-wholesale'`).get() as { id: string } | undefined
   const farm = db.prepare(`SELECT id FROM suppliers WHERE id = 'sup-fresh-farm'`).get() as { id: string } | undefined
   if (wholesale) {
