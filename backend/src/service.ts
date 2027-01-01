@@ -37,6 +37,8 @@ import type {
   Snapshot,
   XReport,
   AdminStockRow,
+  RoleDashboardData,
+  DashboardItem,
   AdminSalesReport,
   AdminImportReport,
   AdminShiftReport,
@@ -970,6 +972,62 @@ export class PosService {
     if (cashBack.length) void this.hw.kick()
     this.bump()
     return { ok: true, snapshot: this.snapshot(), toast: `Refunded ticket ${order.ticket_no}` }
+  }
+
+  roleDashboard(): ActionResult<RoleDashboardData> {
+    if (!this.session) return { ok: false, error: 'Not signed in', code: 'AUTH' }
+    const stockView = this.session.perms.includes('stock.read') || this.session.perms.includes('report.admin')
+    const rows = this.db
+      .prepare(
+        `SELECT p.id, p.name_en, p.name_km, p.list_price, p.reorder_point,
+          COALESCE((SELECT barcode FROM product_barcodes WHERE product_id = p.id LIMIT 1), p.sku) AS barcode
+         FROM products p WHERE p.active = 1 ORDER BY p.category, p.name_en`
+      )
+      .all() as Row[]
+    const mapped: DashboardItem[] = rows.map((row) => {
+      const onHand = this.onHand(row.id)
+      const sellable = this.sellableOnHand(row.id)
+      const waiting = this.pendingOnHand(row.id).gt(0) || dec(row.list_price || 0).lte(0)
+      const shown = stockView ? onHand : sellable
+      const status: DashboardItem['status'] = waiting
+        ? 'waiting'
+        : shown.lte(0)
+          ? 'out'
+          : onHand.lte(dec(row.reorder_point))
+            ? 'low'
+            : 'available'
+      return {
+        id: row.id,
+        barcode: row.barcode,
+        nameEn: row.name_en,
+        nameKm: row.name_km,
+        onHand: fixed(onHand, 3),
+        sellable: fixed(sellable, 3),
+        reorderPoint: String(row.reorder_point),
+        priceUsd: stockView || this.session!.perms.includes('sale.create') ? fixed(dec(row.list_price || 0), 2) : '',
+        status
+      }
+    })
+    const availableRows = mapped.filter((row) => dec(row.sellable).gt(0))
+    const waitingRows = mapped.filter((row) => row.status === 'waiting')
+    const outRows = mapped.filter((row) => row.status === 'out' || (dec(row.sellable).lte(0) && row.status !== 'waiting'))
+    const lowRows = mapped.filter((row) => row.status === 'low')
+    return {
+      ok: true,
+      snapshot: this.snapshot(),
+      data: {
+        role: this.session.role,
+        items: mapped.length,
+        available: availableRows.length,
+        low: lowRows.length,
+        out: mapped.filter((row) => dec(stockView ? row.onHand : row.sellable).lte(0)).length,
+        waitingPrice: waitingRows.length,
+        availableRows,
+        lowRows,
+        outRows: stockView ? mapped.filter((row) => dec(row.onHand).lte(0)) : mapped.filter((row) => dec(row.sellable).lte(0)),
+        waitingRows: stockView || this.session.perms.includes('product.price') ? waitingRows : []
+      }
+    }
   }
 
   adminStock(): ActionResult<AdminStockRow[]> {

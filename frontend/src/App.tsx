@@ -4,6 +4,7 @@ import { formatKhr, formatUsd, khrCashFromUsd } from '@sleuk/shared/money.ts'
 import { api, getToken, setToken, type ExtensionCatalog, type TenderCatalog } from './api'
 import { Customer } from './Customer'
 import { AdminDashboard } from './Admin'
+import { StaffDashboard } from './StaffDashboard'
 import { InventoryPanel } from './Inventory'
 import { frontendExtensions } from '../extensions/registry'
 import { BarChart, ChartGrid, DonutChart, FilterChip, LineChart, StatCard, StatGrid } from './Charts'
@@ -31,7 +32,7 @@ function Cashier() {
   const qtyRef = useRef<HTMLInputElement>(null)
   const skuRef = useRef<HTMLInputElement>(null)
   const [view, setView] = useState<'sell' | 'stock' | 'report' | 'inventory'>('sell')
-  const [desk, setDesk] = useState<'admin' | 'till'>('till')
+  const [desk, setDesk] = useState<'home' | 'till'>('home')
   const [tender, setTender] = useState<TenderCatalog | null>(null)
   const [age, setAge] = useState<{ id: string; nameEn: string; nameKm: string; minAge: number } | null>(null)
   const [matches, setMatches] = useState<ProductView[]>([])
@@ -52,7 +53,7 @@ function Cashier() {
     if (result.ok && result.token) {
       setToken(result.token)
       setView('sell')
-      setDesk(result.snapshot?.user?.perms.includes('report.admin') ? 'admin' : 'till')
+      setDesk('home')
       if (result.snapshot) setSnap(result.snapshot)
       show(welcomeUser(result.snapshot?.user?.username || username))
     } else show(result.ok ? 'Login failed' : result.error)
@@ -85,7 +86,7 @@ function Cashier() {
 
   useEffect(() => {
     if (!snap?.user) return
-    if (snap.user.perms.includes('report.admin')) setDesk('admin')
+    setDesk('home')
     setView((current) => {
       if (current === 'report' && !snap.user?.perms.includes('report.z')) return 'sell'
       if (current === 'inventory' && !snap.user?.perms.includes('stock.grn')) return 'sell'
@@ -250,9 +251,9 @@ function Cashier() {
           </div>
         </header>
         <section className="pin-wrap">
-          <div className="card">
+          <div className="card text-center">
             <img className="login-logo" src="/logo.jpg" alt="Sleuk Morn Coffee" />
-            <h1>{t('Welcome', 'សូមស្វាគមន៍')}</h1>
+            <h1 className="text-[28px] font-bold tracking-tight">{t('Welcome', 'សូមស្វាគមន៍')}</h1>
             <label className="login-user">{t('Username', 'ឈ្មោះអ្នកប្រើ')}
               <input
                 value={username}
@@ -303,21 +304,34 @@ function Cashier() {
     )
   }
 
-  if (snap.user.perms.includes('report.admin') && desk === 'admin') {
+  if (desk === 'home') {
+    const closeHome = async () => {
+      const result = await api.logout()
+      if (!result.ok) return show(result.error)
+      setToken(null)
+      setSnap(null)
+      setDesk('home')
+      setView('sell')
+    }
+    if (snap.user.perms.includes('report.admin')) {
+      return (
+        <AdminDashboard
+          lang={lang}
+          snap={snap}
+          onSell={() => setDesk('till')}
+          onLang={() => setLang(lang === 'en' ? 'km' : 'en')}
+          onLogout={() => void closeHome()}
+          toast={toast}
+        />
+      )
+    }
     return (
-      <AdminDashboard
+      <StaffDashboard
         lang={lang}
         snap={snap}
         onSell={() => setDesk('till')}
         onLang={() => setLang(lang === 'en' ? 'km' : 'en')}
-        onLogout={async () => {
-          const result = await api.logout()
-          if (!result.ok) return show(result.error)
-          setToken(null)
-          setSnap(null)
-          setDesk('till')
-          setView('sell')
-        }}
+        onLogout={() => void closeHome()}
         toast={toast}
       />
     )
@@ -341,7 +355,7 @@ function Cashier() {
   }
 
   if (!snap.shift && snap.user.perms.includes('shift.open')) {
-    return <ShiftOpen lang={lang} userName={snap.user.username} canReport={snap.user.perms.includes('report.admin')} onReports={() => setDesk('admin')} onDone={(next) => setSnap(next)} onToast={show} toast={toast} />
+    return <ShiftOpen lang={lang} userName={snap.user.username} canReport onReports={() => setDesk('home')} onDone={(next) => setSnap(next)} onToast={show} toast={toast} />
   }
 
   if (!snap.user.perms.includes('sale.create')) {
@@ -363,7 +377,7 @@ function Cashier() {
           {frontendExtensions.filter((ext) => ext.slot === 'status').map((ext) => <span key={ext.id}>{ext.render(lang)}</span>)}
         </div>
         <div className="bar-actions">
-          {snap.user.perms.includes('report.admin') ? <button onClick={() => setDesk('admin')}>{t('Dashboard', 'ផ្ទាំងគ្រប់គ្រង')}</button> : null}
+          <button onClick={() => setDesk('home')}>{t('Dashboard', 'ផ្ទាំងគ្រប់គ្រង')}</button>
           {snap.user.perms.includes('stock.grn') ? <button onClick={() => setView(view === 'inventory' ? 'sell' : 'inventory')}>{t('Inventory', 'ស្តុក')}</button> : snap.user.perms.includes('stock.read') ? <button onClick={() => setView(view === 'stock' ? 'sell' : 'stock')}>{t('Stock', 'ស្តុក')}</button> : null}
           {view !== 'sell' ? <button onClick={() => setView('sell')}>{t('Sell', 'លក់')}</button> : null}
           {snap.user.perms.includes('report.z') ? <button onClick={() => setView(view === 'report' ? 'sell' : 'report')}>{t('X report', 'របាយការណ៍')}</button> : null}
@@ -375,7 +389,7 @@ function Cashier() {
             setToken(null)
             setSnap(null)
             setView('sell')
-            setDesk('till')
+            setDesk('home')
           }}>{t('Sign out', 'ចាកចេញ')}</button>
         </div>
       </header>

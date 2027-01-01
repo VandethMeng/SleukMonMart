@@ -46,8 +46,8 @@ export function StatCard({
 }) {
   return (
     <div className={`stat-card${tone && tone !== 'plain' ? ` ${tone}` : ''}`}>
-      <span>{label}</span>
-      <b>{value}</b>
+      <span className="text-xs font-semibold uppercase tracking-wide text-muted">{label}</span>
+      <b className="text-2xl font-bold tracking-tight">{value}</b>
     </div>
   )
 }

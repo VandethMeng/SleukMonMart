@@ -221,6 +221,7 @@ app.post('/api/card/resolve', async (req) => {
 })
 
 app.get('/api/report/x', async (req) => authed(req as { token?: string }, () => service.xReport()))
+app.get('/api/dashboard', async (req) => authed(req as { token?: string }, () => service.roleDashboard()))
 app.get('/api/admin/stock', async (req) => authed(req as { token?: string }, () => service.adminStock()))
 app.get('/api/promotions', async (req) => authed(req as { token?: string }, () => service.listPromotions()))
 app.post('/api/promotions', async (req) => {

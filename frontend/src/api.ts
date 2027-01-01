@@ -1,4 +1,4 @@
-import type { ActionResult, AdminImportReport, AdminSalesReport, AdminShiftReport, AdminStockRow, CdpSnapshot, PendingPriceRow, ProductView, PromotionRow, RecentOrder, Snapshot, StaffAdminData, StockChangeRow, SupplierRow, XReport } from '@sleuk/shared/types.ts'
+import type { ActionResult, AdminImportReport, AdminSalesReport, AdminShiftReport, AdminStockRow, CdpSnapshot, PendingPriceRow, ProductView, PromotionRow, RecentOrder, RoleDashboardData, Snapshot, StaffAdminData, StockChangeRow, SupplierRow, XReport } from '@sleuk/shared/types.ts'
 
 const TOKEN_KEY = 'sleuk.token'
 
@@ -70,6 +70,7 @@ export const api = {
   resolve: (body: { paymentId: string; rrn: string; auth: string; brand: string }) =>
     request<ActionResult>('/api/card/resolve', { method: 'POST', body: JSON.stringify(body) }),
   report: () => request<ActionResult<XReport>>('/api/report/x'),
+  dashboard: () => request<ActionResult<RoleDashboardData>>('/api/dashboard'),
   adminStock: () => request<ActionResult<AdminStockRow[]>>('/api/admin/stock'),
   adminSales: () => request<ActionResult<AdminSalesReport>>('/api/admin/sales'),
   adminImports: () => request<ActionResult<AdminImportReport>>('/api/admin/imports'),

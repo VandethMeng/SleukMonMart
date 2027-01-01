@@ -6,7 +6,7 @@ import { InventoryPanel } from './Inventory'
 import { BarChart, ChartGrid, DonutChart, FilterChip, LineChart, StatCard, StatGrid } from './Charts'
 
 type Lang = 'en' | 'km'
-type Tab = 'inventory' | 'purchase' | 'stock' | 'promotions' | 'sales' | 'imports' | 'shifts' | 'users'
+type Tab = 'prices' | 'inventory' | 'purchase' | 'stock' | 'promotions' | 'sales' | 'imports' | 'shifts' | 'users'
 const emptyPromo = { id: '', sku: '', buyQty: '2', saveUsd: '', nameEn: '', nameKm: '', active: true }
 const emptyUser = { id: '', username: '', name: '', pin: '', role: 'cashier', shiftNo: '1', active: true }
 const emptyRole = { id: '', name: '', perms: ['sale.create'] as string[] }
@@ -79,7 +79,7 @@ export function AdminDashboard({
   onLogout: () => void
   toast?: string
 }) {
-  const [tab, setTab] = useState<Tab>('inventory')
+  const [tab, setTab] = useState<Tab>(snap.user?.perms.includes('product.price') ? 'prices' : 'inventory')
   const [stock, setStock] = useState<AdminStockRow[]>([])
   const [sales, setSales] = useState<AdminSalesReport | null>(null)
   const [imports, setImports] = useState<AdminImportReport | null>(null)
@@ -240,14 +240,16 @@ export function AdminDashboard({
           <span className="pill">{lang === 'km' ? `សូមស្វាគមន៍ ${snap.user?.username || ''}` : `Welcome ${snap.user?.username || ''}`}</span>
         </div>
         <div className="bar-actions">
-          <button onClick={onSell}>{t('Sell', 'លក់')}</button>
+          {snap.user?.perms.includes('sale.create') ? <button onClick={onSell}>{t('Sell', 'លក់')}</button> : null}
           <button onClick={onLang}>{lang === 'en' ? 'ខ្មែរ' : 'EN'}</button>
           <button onClick={onLogout}>{t('Sign out', 'ចាកចេញ')}</button>
         </div>
       </header>
-      <section className="admin">
-        <h1>{t('Dashboard', 'ផ្ទាំងគ្រប់គ្រង')}</h1>
+      <section className="admin mx-auto w-full max-w-[1180px]">
+        <h1 className="text-[28px] font-bold tracking-tight text-ink">{snap.user?.perms.includes('admin.users') ? t('Admin dashboard', 'ផ្ទាំងអ្នកគ្រប់គ្រងប្រព័ន្ធ') : t('Manager dashboard', 'ផ្ទាំងអ្នកគ្រប់គ្រង')}</h1>
+        <p className="hint mb-4">{t('Set selling prices, check stock, and export the purchase list.', 'កំណត់តម្លៃលក់ ពិនិត្យស្តុក និងនាំចេញបញ្ជីទិញ។')}</p>
         <div className="admin-tabs">
+          {snap.user?.perms.includes('product.price') ? <button className={tab === 'prices' ? 'on' : ''} onClick={() => setTab('prices')}>{t('Selling price', 'តម្លៃលក់')}</button> : null}
           <button className={tab === 'inventory' ? 'on' : ''} onClick={() => setTab('inventory')}>{t('Inventory', 'ស្តុក')}</button>
           <button className={tab === 'purchase' ? 'on' : ''} onClick={() => setTab('purchase')}>{t('Purchase', 'ទិញចូល')}</button>
           <button className={tab === 'stock' ? 'on' : ''} onClick={() => setTab('stock')}>{t('All stock', 'ស្តុកទាំងអស់')}</button>
@@ -265,6 +267,7 @@ export function AdminDashboard({
             <span className="scroll-names">{stock.filter((row) => row.out).map((row) => (lang === 'km' ? row.nameKm : row.nameEn)).join(', ')}</span>
           </div>
         ) : null}
+        {tab === 'prices' ? <InventoryPanel lang={lang} onChanged={loadStock} perms={snap.user?.perms || []} showTitle={false} pricesOnly /> : null}
         {tab === 'inventory' ? <InventoryPanel lang={lang} onChanged={loadStock} perms={snap.user?.perms || []} showTitle={false} /> : null}
         {tab === 'purchase' ? (
           <>

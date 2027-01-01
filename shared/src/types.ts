@@ -336,3 +336,28 @@ export interface StaffAdminData {
   roles: RoleRow[]
   perms: PermOption[]
 }
+
+export interface DashboardItem {
+  id: string
+  barcode: string
+  nameEn: string
+  nameKm: string
+  onHand: string
+  sellable: string
+  reorderPoint: string
+  priceUsd: string
+  status: 'available' | 'low' | 'out' | 'waiting'
+}
+
+export interface RoleDashboardData {
+  role: string
+  items: number
+  available: number
+  low: number
+  out: number
+  waitingPrice: number
+  availableRows: DashboardItem[]
+  lowRows: DashboardItem[]
+  outRows: DashboardItem[]
+  waitingRows: DashboardItem[]
+}
