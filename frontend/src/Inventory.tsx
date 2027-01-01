@@ -77,6 +77,8 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
   const [importFile, setImportFile] = useState<File | null>(null)
   const [pending, setPending] = useState<PendingPriceRow[]>([])
   const [prices, setPrices] = useState<Record<string, string>>({})
+  const [priceQuery, setPriceQuery] = useState('')
+  const [stockQuery, setStockQuery] = useState('')
   const [scan, setScan] = useState('')
   const scanRef = useRef<HTMLInputElement>(null)
   const nameRef = useRef<HTMLInputElement>(null)
@@ -84,6 +86,18 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
   const t = (en: string, km: string) => (lang === 'km' ? km : en)
   const canPrice = perms.includes('product.price')
   const focusScan = () => window.setTimeout(() => scanRef.current?.focus(), 0)
+  const matchText = (query: string, ...values: string[]) => {
+    const needle = query.trim().toLowerCase()
+    return !needle || values.some((value) => value.toLowerCase().includes(needle))
+  }
+  const pendingShown = pending.filter((row) => matchText(priceQuery, row.barcode, row.nameEn, row.nameKm))
+  const stockShown = stock.filter((row) => matchText(stockQuery, row.barcode, row.sku, row.nameEn, row.nameKm, row.supplierName))
+  const savePrice = async (productId: string) => {
+    const result = await api.setSellingPrice(productId, prices[productId] || '')
+    setNotice(result.ok ? result.toast || 'Selling price saved' : '')
+    setError(result.ok ? '' : result.error)
+    if (result.ok) load()
+  }
 
   const load = () => {
     void api.stock().then((res) => {
@@ -182,6 +196,54 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
       {showTitle ? <h1>{t('Inventory', 'ស្តុក')}</h1> : null}
       {error ? <p className="banner bad">{error}</p> : null}
       {notice ? <p className="banner ok">{notice}</p> : null}
+      {pending.length ? (
+        <div className="stock-alert">
+          <b>{t('Waiting for manager selling price', 'រង់ចាំអ្នកគ្រប់គ្រងកំណត់តម្លៃលក់')} · {pending.length}</b>
+          <span className="scroll-names">{pending.map((row) => (lang === 'km' ? row.nameKm : row.nameEn)).join(', ')}</span>
+        </div>
+      ) : null}
+      {canPrice && pending.length ? (
+        <div className="price-panel" id="set-selling-price">
+          <h2>{t('Set selling price', 'កំណត់តម្លៃលក់')}</h2>
+          <p className="hint">{t('Stock cannot be sold until a manager sets the selling price. Search, then save each price.', 'ស្តុកមិនអាចលក់បានទេ រហូតដល់អ្នកគ្រប់គ្រងកំណត់តម្លៃលក់។ ស្វែងរក រួចរក្សាទុកតម្លៃនីមួយៗ។')}</p>
+          <input
+            type="search"
+            value={priceQuery}
+            onChange={(e) => setPriceQuery(e.target.value)}
+            placeholder={t('Search item or barcode', 'ស្វែងរកទំនិញ ឬបាកូដ')}
+          />
+          <div className="table-scroll">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>{t('Barcode', 'បាកូដ')}</th>
+                  <th>{t('Item', 'ទំនិញ')}</th>
+                  <th>{t('Waiting qty', 'ចំនួនរង់ចាំ')}</th>
+                  <th>{t('Unit cost', 'ថ្លៃដើម')}</th>
+                  <th>{t('Selling price', 'តម្លៃលក់')}</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {pendingShown.map((row) => (
+                  <tr key={row.id}>
+                    <td data-label={t('Barcode', 'បាកូដ')}>{row.barcode}</td>
+                    <td data-label={t('Item', 'ទំនិញ')}>{lang === 'km' ? row.nameKm : row.nameEn}</td>
+                    <td className="num" data-label={t('Waiting qty', 'ចំនួនរង់ចាំ')}>{row.pendingQty}</td>
+                    <td className="num" data-label={t('Unit cost', 'ថ្លៃដើម')}>{row.costUsd ? formatUsd(row.costUsd) : '—'}</td>
+                    <td data-label={t('Selling price', 'តម្លៃលក់')}>
+                      <input value={prices[row.id] || ''} onChange={(e) => setPrices((prev) => ({ ...prev, [row.id]: e.target.value }))} />
+                    </td>
+                    <td data-label="">
+                      <button type="button" onClick={() => void savePrice(row.id)}>{t('Save price', 'រក្សាទុកតម្លៃ')}</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
       <form
         className="scan-stock"
         onSubmit={(event) => {
@@ -210,55 +272,10 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
         </div>
         <p className="hint">{t('Known barcode fills Add stock. Unknown barcode opens Add new item. Scan the same item again to add 1.', 'បាកូដដែលមានរួច បំពេញបន្ថែមស្តុក។ បាកូដថ្មី បើកបន្ថែមទំនិញថ្មី។ ស្កេនទំនិញដដែលម្ដងទៀត ដើម្បីបន្ថែម ១។')}</p>
       </form>
-      {pending.length ? (
-        <div className="stock-alert">
-          <b>{t('Waiting for manager selling price', 'រង់ចាំអ្នកគ្រប់គ្រងកំណត់តម្លៃលក់')}</b>
-          <span>{pending.map((row) => (lang === 'km' ? row.nameKm : row.nameEn)).slice(0, 8).join(', ')}{pending.length > 8 ? '…' : ''}</span>
-        </div>
-      ) : null}
-      {canPrice && pending.length ? (
-        <div className="table-scroll">
-          <h2>{t('Set selling price', 'កំណត់តម្លៃលក់')}</h2>
-          <p className="hint">{t('Stock cannot be sold until a manager sets the selling price.', 'ស្តុកមិនអាចលក់បានទេ រហូតដល់អ្នកគ្រប់គ្រងកំណត់តម្លៃលក់។')}</p>
-          <table className="table">
-            <thead>
-              <tr>
-                <th>{t('Barcode', 'បាកូដ')}</th>
-                <th>{t('Item', 'ទំនិញ')}</th>
-                <th>{t('Waiting qty', 'ចំនួនរង់ចាំ')}</th>
-                <th>{t('Unit cost', 'ថ្លៃដើម')}</th>
-                <th>{t('Selling price', 'តម្លៃលក់')}</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {pending.map((row) => (
-                <tr key={row.id}>
-                  <td data-label={t('Barcode', 'បាកូដ')}>{row.barcode}</td>
-                  <td data-label={t('Item', 'ទំនិញ')}>{lang === 'km' ? row.nameKm : row.nameEn}</td>
-                  <td className="num" data-label={t('Waiting qty', 'ចំនួនរង់ចាំ')}>{row.pendingQty}</td>
-                  <td className="num" data-label={t('Unit cost', 'ថ្លៃដើម')}>{row.costUsd ? formatUsd(row.costUsd) : '—'}</td>
-                  <td data-label={t('Selling price', 'តម្លៃលក់')}>
-                    <input value={prices[row.id] || ''} onChange={(e) => setPrices((prev) => ({ ...prev, [row.id]: e.target.value }))} />
-                  </td>
-                  <td data-label="">
-                    <button type="button" onClick={async () => {
-                      const result = await api.setSellingPrice(row.id, prices[row.id] || '')
-                      setNotice(result.ok ? result.toast || 'Selling price saved' : '')
-                      setError(result.ok ? '' : result.error)
-                      if (result.ok) load()
-                    }}>{t('Save price', 'រក្សាទុកតម្លៃ')}</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : null}
       {stock.some((row) => Number(row.onHand) <= 0) ? (
         <div className="stock-alert">
-          <b>{t('Out of stock', 'អស់ស្តុក')}</b>
-          <span>{stock.filter((row) => Number(row.onHand) <= 0).map((row) => (lang === 'km' ? row.nameKm : row.nameEn)).join(', ')}</span>
+          <b>{t('Out of stock', 'អស់ស្តុក')} · {stock.filter((row) => Number(row.onHand) <= 0).length}</b>
+          <span className="scroll-names">{stock.filter((row) => Number(row.onHand) <= 0).map((row) => (lang === 'km' ? row.nameKm : row.nameEn)).join(', ')}</span>
         </div>
       ) : null}
       <BarChart
@@ -459,6 +476,15 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
           </tbody>
         </table>
       </div>
+      <div className="list-tools">
+        <h2>{t('All stock', 'ស្តុកទាំងអស់')}</h2>
+        <input
+          type="search"
+          value={stockQuery}
+          onChange={(e) => setStockQuery(e.target.value)}
+          placeholder={t('Search item or barcode', 'ស្វែងរកទំនិញ ឬបាកូដ')}
+        />
+      </div>
       <div className="table-scroll">
         <table className="table">
           <thead>
@@ -477,7 +503,7 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
             </tr>
           </thead>
           <tbody>
-            {stock.map((row) => (
+            {stockShown.map((row) => (
               <tr key={row.id} className={Number(row.onHand) <= 0 ? 'out' : Number(row.onHand) <= Number(row.reorderPoint) ? 'low' : ''}>
                 <td data-label={t('Photo', 'រូប')}>
                   <div className="photo-edit">
@@ -501,7 +527,16 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
                 <td data-label={t('Barcode', 'បាកូដ')}>{row.barcode || '—'}</td>
                 <td data-label={t('Item', 'ទំនិញ')}>{lang === 'km' ? row.nameKm : row.nameEn}</td>
                 <td className="num" data-label={t('On hand', 'នៅសល់')}>{row.onHand}</td>
-                <td className="num" data-label={t('Selling price', 'តម្លៃលក់')}>{Number(row.price) > 0 ? formatUsd(row.price) : t('Waiting', 'រង់ចាំ')}{Number(row.pendingQty) > 0 ? ` · ${t('not for sale', 'មិនទាន់លក់')}` : ''}</td>
+                <td className="num" data-label={t('Selling price', 'តម្លៃលក់')}>
+                  {canPrice ? (
+                    <div className="price-edit">
+                      <input value={prices[row.id] ?? (Number(row.price) > 0 ? row.price : '')} onChange={(e) => setPrices((prev) => ({ ...prev, [row.id]: e.target.value }))} />
+                      <button type="button" onClick={() => void savePrice(row.id)}>{t('Save price', 'រក្សាទុកតម្លៃ')}</button>
+                    </div>
+                  ) : (
+                    <>{Number(row.price) > 0 ? formatUsd(row.price) : t('Waiting', 'រង់ចាំ')}{Number(row.pendingQty) > 0 ? ` · ${t('not for sale', 'មិនទាន់លក់')}` : ''}</>
+                  )}
+                </td>
                 {perms.includes('product.discount') ? (
                   <td data-label={t('Discount', 'បញ្ចុះ')}>
                     <div className="discount-edit">

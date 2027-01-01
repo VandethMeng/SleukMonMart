@@ -52,7 +52,7 @@ function Cashier() {
     if (result.ok && result.token) {
       setToken(result.token)
       setView('sell')
-      setDesk(result.snapshot?.user?.role === 'admin' || result.snapshot?.user?.perms.includes('admin.users') ? 'admin' : 'till')
+      setDesk(result.snapshot?.user?.perms.includes('report.admin') ? 'admin' : 'till')
       if (result.snapshot) setSnap(result.snapshot)
       show(welcomeUser(result.snapshot?.user?.username || username))
     } else show(result.ok ? 'Login failed' : result.error)
@@ -85,7 +85,7 @@ function Cashier() {
 
   useEffect(() => {
     if (!snap?.user) return
-    if (snap.user.role === 'admin' || snap.user.perms.includes('admin.users')) setDesk('admin')
+    if (snap.user.perms.includes('report.admin')) setDesk('admin')
     setView((current) => {
       if (current === 'report' && !snap.user?.perms.includes('report.z')) return 'sell'
       if (current === 'inventory' && !snap.user?.perms.includes('stock.grn')) return 'sell'
@@ -363,7 +363,7 @@ function Cashier() {
           {frontendExtensions.filter((ext) => ext.slot === 'status').map((ext) => <span key={ext.id}>{ext.render(lang)}</span>)}
         </div>
         <div className="bar-actions">
-          {snap.user.perms.includes('report.admin') ? <button onClick={() => setDesk('admin')}>{t('Reports', 'របាយការណ៍')}</button> : null}
+          {snap.user.perms.includes('report.admin') ? <button onClick={() => setDesk('admin')}>{t('Dashboard', 'ផ្ទាំងគ្រប់គ្រង')}</button> : null}
           {snap.user.perms.includes('stock.grn') ? <button onClick={() => setView(view === 'inventory' ? 'sell' : 'inventory')}>{t('Inventory', 'ស្តុក')}</button> : snap.user.perms.includes('stock.read') ? <button onClick={() => setView(view === 'stock' ? 'sell' : 'stock')}>{t('Stock', 'ស្តុក')}</button> : null}
           {view !== 'sell' ? <button onClick={() => setView('sell')}>{t('Sell', 'លក់')}</button> : null}
           {snap.user.perms.includes('report.z') ? <button onClick={() => setView(view === 'report' ? 'sell' : 'report')}>{t('X report', 'របាយការណ៍')}</button> : null}
@@ -394,22 +394,26 @@ function Cashier() {
               <p className="hint">{t('Qty is the − / + number.', 'ចំនួនគឺលេខ − / +។')}</p>
             </div>
             <ParkedSales lang={lang} parked={snap.parked} onRecall={async (id) => apply(await api.recall(id))} />
-            {lines.length ? lines.map((line) => (
-              <div className={`line ${line.id === selectedLineId ? 'on' : ''}`} key={line.id} onClick={() => selectLine(line)}>
-                <ProductPhoto src={photos[line.productId]} />
-                <div>
-                  <b>{lang === 'km' ? line.nameKm : line.nameEn}</b>
-                  <small>{formatUsd(line.unitPrice)}</small>
-                </div>
-                <div className="qtybtns" onClick={(event) => event.stopPropagation()}>
-                  <small>{t('Qty', 'ចំនួន')}</small>
-                  <button onClick={async () => changeLineQty(line, String(Number(line.qty) - 1))}>−</button>
-                  <span>{Number(line.qty)}</span>
-                  <button onClick={async () => changeLineQty(line, String(Number(line.qty) + 1))}>+</button>
-                </div>
-                <b>{formatUsd(line.extendedUsd)}</b>
+            {lines.length ? (
+              <div className="ticket-lines">
+                {lines.map((line) => (
+                  <div className={`line ${line.id === selectedLineId ? 'on' : ''}`} key={line.id} onClick={() => selectLine(line)}>
+                    <ProductPhoto src={photos[line.productId]} />
+                    <div>
+                      <b>{lang === 'km' ? line.nameKm : line.nameEn}</b>
+                      <small>{formatUsd(line.unitPrice)}</small>
+                    </div>
+                    <div className="qtybtns" onClick={(event) => event.stopPropagation()}>
+                      <small>{t('Qty', 'ចំនួន')}</small>
+                      <button onClick={async () => changeLineQty(line, String(Number(line.qty) - 1))}>−</button>
+                      <span>{Number(line.qty)}</span>
+                      <button onClick={async () => changeLineQty(line, String(Number(line.qty) + 1))}>+</button>
+                    </div>
+                    <b>{formatUsd(line.extendedUsd)}</b>
+                  </div>
+                ))}
               </div>
-            )) : <p className="hint">{t('Scan, type barcode, or tap an item.', 'ស្កេន វាយបាកូដ ឬចុចទំនិញ។')}</p>}
+            ) : <p className="hint">{t('Scan, type barcode, or tap an item.', 'ស្កេន វាយបាកូដ ឬចុចទំនិញ។')}</p>}
             <div className="totals">
               <div>{t('Subtotal', 'សរុបរង')} {formatUsd(snap.order?.subtotalUsd || '0')}</div>
               <div>{t('Discount', 'បញ្ចុះ')} {formatUsd(snap.order?.discountUsd || '0')} {lang === 'km' ? snap.order?.promoNoteKm : snap.order?.promoNoteEn}</div>
@@ -646,7 +650,7 @@ function ShiftOpen({ lang, userName, canReport, onReports, onDone, onToast, toas
             if (result.snapshot?.shift) onDone(result.snapshot)
             else if (!result.ok) onToast(result.error)
           }}>{lang === 'km' ? 'បើក' : 'Open'}</button>
-          {canReport ? <button className="wide" onClick={onReports}>{lang === 'km' ? 'របាយការណ៍' : 'Reports'}</button> : null}
+          {canReport ? <button className="wide" onClick={onReports}>{lang === 'km' ? 'ផ្ទាំងគ្រប់គ្រង' : 'Dashboard'}</button> : null}
         </div>
       </section>
       {toast ? <div className="toast">{toast}</div> : null}

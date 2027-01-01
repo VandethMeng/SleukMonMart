@@ -142,6 +142,8 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
   background: #2a2114;
   color: #ffd89a;
   font-size: 14px;
+  max-height: 4.8em;
+  overflow: auto;
 }
 
 .pin-wrap, .shift-wrap {
@@ -227,6 +229,7 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
 .parked small { color: var(--muted); }
 .ticket-head { margin-bottom: 8px; }
 .ticket-head h2 { margin: 0 0 4px; font-size: 20px; }
+.ticket-lines { max-height: min(36vh, 360px); overflow: auto; }
 .line {
   display: grid;
   grid-template-columns: 48px minmax(0, 1fr) auto auto;
@@ -337,9 +340,54 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
   box-shadow: var(--shadow);
 }
 .modal h2 { margin: 0; }
-.table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin-bottom: 14px; }
+.table-scroll {
+  width: 100%;
+  max-height: min(52vh, 520px);
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  margin-bottom: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+}
 .table { width: 100%; border-collapse: collapse; }
 .table td, .table th { text-align: left; padding: 8px; border-bottom: 1px solid var(--line); }
+.table-scroll thead th {
+  position: sticky;
+  top: 0;
+  background: var(--paper);
+  z-index: 1;
+}
+.table-scroll input, .price-edit input {
+  min-height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0 8px;
+  background: white;
+  width: 96px;
+}
+.price-panel, .list-tools {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.price-panel {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 16px;
+  box-shadow: var(--shadow);
+}
+.price-panel h2, .list-tools h2 { margin: 0; font-size: 20px; }
+.price-panel .hint, .list-tools .hint { margin: 0; }
+.list-tools input, .price-panel input[type="search"] {
+  min-height: 42px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0 12px;
+  background: white;
+}
+.price-edit { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .stock { padding: 12px; width: min(1180px, 100%); margin: 0 auto; }
 .admin { padding: 16px 18px 28px; width: min(1180px, 100%); margin: 0 auto; }
 .admin h1 { margin: 0 0 12px; font-size: 28px; }
@@ -353,6 +401,14 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
   padding: 0 14px;
 }
 .admin-tabs button.on { background: var(--green); color: white; }
+.list-search {
+  width: min(420px, 100%);
+  min-height: 42px;
+  margin: 0 0 12px;
+  border: 1px solid #d9d0bf;
+  border-radius: 10px;
+  padding: 0 12px;
+}
 .export-bar { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 14px; }
 .export-bar button {
   min-height: 40px;
@@ -437,6 +493,10 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
   color: #9d3b32;
 }
 .stock-alert b { font-size: 18px; }
+.stock-alert span, .scroll-names {
+  max-height: 5.6em;
+  overflow: auto;
+}
 .admin h2 { margin: 18px 0 8px; }
 .admin .table button, .stock .table button {
   min-height: 36px;
@@ -645,7 +705,7 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
 .chart-head h3 { margin: 0; font-size: 16px; }
 .chart-readout { font-size: 13px; font-weight: 700; }
 .chart-readout.muted { color: var(--muted); font-weight: 500; }
-.hbar-chart { display: grid; gap: 8px; }
+.hbar-chart { display: grid; gap: 8px; max-height: min(42vh, 420px); overflow: auto; padding-right: 4px; }
 .hbar-row {
   display: grid;
   grid-template-columns: minmax(88px, 28%) minmax(0, 1fr) auto;
@@ -786,7 +846,8 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
   .table td:not([data-label])::before,
   .table td[data-label=""]::before { display: none; }
   .table td[data-label=""] { justify-content: flex-end; flex-wrap: wrap; }
-  .table-scroll { overflow: visible; }
+  .table-scroll { overflow: auto; max-height: min(58vh, 560px); }
+  .table-scroll thead { display: none; }
   .discount-edit { width: 100%; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
   .admin-form > button { width: 100%; min-width: 0; }
   .photo-edit { justify-items: end; }

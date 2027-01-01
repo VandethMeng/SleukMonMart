@@ -299,7 +299,8 @@ const PERMS: Record<string, string[]> = {
     'product.price',
     'product.discount',
     'promo.manage',
-    'report.admin'
+    'report.admin',
+    'report.export'
   ],
   admin: []
 }

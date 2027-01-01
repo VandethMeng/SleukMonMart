@@ -1704,7 +1704,8 @@ export class PosService {
     const gate = this.need('report.export')
     if (!gate.ok) return gate
     const outOnly = kind === 'outofstock'
-    if (kind !== 'products' && !outOnly) return { ok: false, error: 'Unknown export' }
+    const purchase = kind === 'purchase'
+    if (kind !== 'products' && !outOnly && !purchase) return { ok: false, error: 'Unknown export' }
     const rows = this.db
       .prepare(
         `SELECT p.id, p.sku, p.name_en, p.name_km, p.category, p.list_price, p.discount_kind, p.discount_value, p.photo_file, p.reorder_point, p.unit,
@@ -1723,7 +1724,71 @@ export class PosService {
          ORDER BY p.category, p.name_en`
       )
       .all() as Row[]
-    const chosen = rows.filter((row) => !outOnly || dec(row.on_hand).lte(0))
+    const buyQty = (onHand: ReturnType<typeof dec>, reorder: ReturnType<typeof dec>) => {
+      if (onHand.gt(reorder)) return dec(0)
+      const gap = reorder.minus(onHand)
+      if (gap.gt(0)) return gap
+      return reorder.gt(0) ? reorder : dec(1)
+    }
+    const chosen = rows
+      .filter((row) => {
+        const onHand = dec(row.on_hand)
+        if (purchase) return onHand.lte(dec(row.reorder_point))
+        if (outOnly) return onHand.lte(0)
+        return true
+      })
+      .sort((a, b) => {
+        if (!purchase) return 0
+        const supplier = String(a.supplier_name || 'No supplier').localeCompare(String(b.supplier_name || 'No supplier'))
+        return supplier || String(a.name_en).localeCompare(String(b.name_en))
+      })
+    if (purchase) {
+      return {
+        ok: true,
+        snapshot: this.snapshot(),
+        data: {
+          title: 'Purchase list',
+          headers: [
+            'Supplier',
+            'Contact',
+            'Phone',
+            'Email',
+            'Address',
+            'Name EN',
+            'Name KM',
+            'Barcode',
+            'Category',
+            'Unit',
+            'On hand',
+            'Reorder',
+            'Buy qty',
+            'Last cost USD',
+            'Status'
+          ],
+          rows: chosen.map((row) => {
+            const onHand = dec(row.on_hand)
+            const reorder = dec(row.reorder_point)
+            return [
+              String(row.supplier_name || 'No supplier'),
+              String(row.contact_name || ''),
+              String(row.phone || ''),
+              String(row.email || ''),
+              String(row.address || ''),
+              String(row.name_en),
+              String(row.name_km),
+              String(row.barcode || ''),
+              String(row.category),
+              String(row.unit || 'ea'),
+              fixed(onHand, 3),
+              String(row.reorder_point),
+              fixed(buyQty(onHand, reorder), 3),
+              row.last_cost ? fixed(dec(row.last_cost), 4) : '',
+              onHand.lte(0) ? 'Out of stock' : 'Low'
+            ]
+          })
+        }
+      }
+    }
     const photos = chosen.map((row) => this.photoJpeg(String(row.id)))
     const mapped = chosen
       .map((row) => {

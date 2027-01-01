@@ -90,7 +90,7 @@ export const api = {
     if (!res.ok) return null
     return URL.createObjectURL(await res.blob())
   },
-  exportFile: async (kind: 'products' | 'outofstock', format: 'csv' | 'xls') => {
+  exportFile: async (kind: 'products' | 'outofstock' | 'purchase', format: 'csv' | 'xls') => {
     const headers = new Headers()
     const token = getToken()
     if (token) headers.set('Authorization', `Bearer ${token}`)
@@ -100,7 +100,7 @@ export const api = {
       return { ok: false as const, error: body.error || 'Export failed' }
     }
     const blob = await res.blob()
-    const slug = kind === 'outofstock' ? 'out-of-stock' : 'products'
+    const slug = kind === 'outofstock' ? 'out-of-stock' : kind === 'purchase' ? 'purchase-list' : 'products'
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url

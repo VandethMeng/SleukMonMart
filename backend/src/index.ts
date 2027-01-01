@@ -261,7 +261,7 @@ app.get('/api/admin/export', async (req, reply) => {
       return reply.code(result.ok ? 400 : result.code === 'FORBIDDEN' ? 403 : 401).send(result)
     }
     const format = query.format === 'xls' || query.format === 'xlsx' ? 'xlsx' : 'csv'
-    const slug = query.kind === 'outofstock' ? 'out-of-stock' : 'products'
+    const slug = query.kind === 'outofstock' ? 'out-of-stock' : query.kind === 'purchase' ? 'purchase-list' : 'products'
     const body = format === 'xlsx' ? toXlsx(result.data) : toCsv(result.data)
     return reply
       .header('Content-Type', format === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv; charset=utf-8')

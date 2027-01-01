@@ -6,7 +6,7 @@ import { InventoryPanel } from './Inventory'
 import { BarChart, ChartGrid, DonutChart, FilterChip, LineChart, StatCard, StatGrid } from './Charts'
 
 type Lang = 'en' | 'km'
-type Tab = 'inventory' | 'stock' | 'promotions' | 'sales' | 'imports' | 'shifts' | 'users'
+type Tab = 'inventory' | 'purchase' | 'stock' | 'promotions' | 'sales' | 'imports' | 'shifts' | 'users'
 const emptyPromo = { id: '', sku: '', buyQty: '2', saveUsd: '', nameEn: '', nameKm: '', active: true }
 const emptyUser = { id: '', username: '', name: '', pin: '', role: 'cashier', shiftNo: '1', active: true }
 const emptyRole = { id: '', name: '', perms: ['sale.create'] as string[] }
@@ -36,6 +36,15 @@ function qtyText(value: string | number): string {
   const amount = Number(value)
   if (!Number.isFinite(amount)) return String(value)
   return Number.isInteger(amount) ? String(amount) : String(Number(amount.toFixed(3)))
+}
+
+function buyQty(onHand: string, reorder: string): string {
+  const have = Number(onHand)
+  const min = Number(reorder)
+  if (!Number.isFinite(have) || !Number.isFinite(min) || have > min) return '0'
+  const gap = min - have
+  if (gap > 0) return qtyText(gap)
+  return min > 0 ? qtyText(min) : '1'
 }
 
 function payLabel(methods: string, lang: Lang): string {
@@ -88,6 +97,7 @@ export function AdminDashboard({
   const [stockPick, setStockPick] = useState('')
   const [salePick, setSalePick] = useState('')
   const [importPick, setImportPick] = useState('')
+  const [purchaseQuery, setPurchaseQuery] = useState('')
   const t = (en: string, km: string) => (lang === 'km' ? km : en)
 
   const loadStock = () => {
@@ -104,7 +114,7 @@ export function AdminDashboard({
     setSalePick('')
     setImportPick('')
     setShiftPick('')
-    if (tab === 'stock' || tab === 'inventory' || tab === 'promotions') loadStock()
+    if (tab === 'stock' || tab === 'inventory' || tab === 'promotions' || tab === 'purchase') loadStock()
     if (tab === 'promotions') {
       void api.promotions().then((res) => (res.ok && res.data ? setPromos(res.data) : setError(res.ok ? 'No promotions' : res.error)))
     } else if (tab === 'sales') {
@@ -236,9 +246,10 @@ export function AdminDashboard({
         </div>
       </header>
       <section className="admin">
-        <h1>{t('Reports', 'របាយការណ៍')}</h1>
+        <h1>{t('Dashboard', 'ផ្ទាំងគ្រប់គ្រង')}</h1>
         <div className="admin-tabs">
           <button className={tab === 'inventory' ? 'on' : ''} onClick={() => setTab('inventory')}>{t('Inventory', 'ស្តុក')}</button>
+          <button className={tab === 'purchase' ? 'on' : ''} onClick={() => setTab('purchase')}>{t('Purchase', 'ទិញចូល')}</button>
           <button className={tab === 'stock' ? 'on' : ''} onClick={() => setTab('stock')}>{t('All stock', 'ស្តុកទាំងអស់')}</button>
           {snap.user?.perms.includes('promo.manage') ? <button className={tab === 'promotions' ? 'on' : ''} onClick={() => setTab('promotions')}>{t('Promotions', 'ប្រូម៉ូសិន')}</button> : null}
           <button className={tab === 'sales' ? 'on' : ''} onClick={() => setTab('sales')}>{t('Sales', 'លក់')}</button>
@@ -251,10 +262,85 @@ export function AdminDashboard({
         {tab !== 'inventory' && stock.some((row) => row.out) ? (
           <div className="stock-alert">
             <b>{t('Out of stock', 'អស់ស្តុក')}</b>
-            <span>{stock.filter((row) => row.out).map((row) => (lang === 'km' ? row.nameKm : row.nameEn)).join(', ')}</span>
+            <span className="scroll-names">{stock.filter((row) => row.out).map((row) => (lang === 'km' ? row.nameKm : row.nameEn)).join(', ')}</span>
           </div>
         ) : null}
         {tab === 'inventory' ? <InventoryPanel lang={lang} onChanged={loadStock} perms={snap.user?.perms || []} showTitle={false} /> : null}
+        {tab === 'purchase' ? (
+          <>
+            <p className="hint">{t('Out of stock and low stock items to buy from suppliers.', 'ទំនិញអស់ស្តុក និងស្តុកទាប សម្រាប់ទិញពីអ្នកផ្គត់ផ្គង់។')}</p>
+            {snap.user?.perms.includes('report.export') ? (
+              <div className="export-bar">
+                <button type="button" onClick={async () => {
+                  const result = await api.exportFile('purchase', 'xls')
+                  if (!result.ok) setError(result.error)
+                }}>{t('Purchase list Excel', 'បញ្ជីទិញ Excel')}</button>
+                <button type="button" onClick={async () => {
+                  const result = await api.exportFile('purchase', 'csv')
+                  if (!result.ok) setError(result.error)
+                }}>{t('Purchase list CSV', 'បញ្ជីទិញ CSV')}</button>
+                <button type="button" onClick={async () => {
+                  const result = await api.exportFile('outofstock', 'xls')
+                  if (!result.ok) setError(result.error)
+                }}>{t('Out of stock Excel', 'អស់ស្តុក Excel')}</button>
+                <button type="button" onClick={async () => {
+                  const result = await api.exportFile('outofstock', 'csv')
+                  if (!result.ok) setError(result.error)
+                }}>{t('Out of stock CSV', 'អស់ស្តុក CSV')}</button>
+              </div>
+            ) : null}
+            <StatGrid>
+              <StatCard label={t('Out of stock', 'អស់ស្តុក')} value={String(stock.filter((row) => row.out).length)} tone={stock.some((row) => row.out) ? 'warn' : 'plain'} />
+              <StatCard label={t('Low stock', 'ស្តុកទាប')} value={String(stock.filter((row) => row.low && !row.out).length)} tone={stock.some((row) => row.low && !row.out) ? 'warn' : 'plain'} />
+              <StatCard label={t('To buy', 'ត្រូវទិញ')} value={String(stock.filter((row) => row.low).length)} tone="net" />
+            </StatGrid>
+            <input
+              className="list-search"
+              type="search"
+              value={purchaseQuery}
+              onChange={(e) => setPurchaseQuery(e.target.value)}
+              placeholder={t('Search item or supplier', 'ស្វែងរកទំនិញ ឬអ្នកផ្គត់ផ្គង់')}
+            />
+            <div className="table-scroll">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>{t('Supplier', 'អ្នកផ្គត់ផ្គង់')}</th>
+                    <th>{t('Phone', 'ទូរស័ព្ទ')}</th>
+                    <th>{t('Item', 'ទំនិញ')}</th>
+                    <th>{t('Barcode', 'បាកូដ')}</th>
+                    <th>{t('On hand', 'នៅសល់')}</th>
+                    <th>{t('Reorder', 'បញ្ជាទិញឡើងវិញ')}</th>
+                    <th>{t('Buy qty', 'ចំនួនទិញ')}</th>
+                    <th>{t('Status', 'ស្ថានភាព')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {stock
+                    .filter((row) => row.low)
+                    .filter((row) => {
+                      const needle = purchaseQuery.trim().toLowerCase()
+                      if (!needle) return true
+                      return [row.nameEn, row.nameKm, row.barcode, row.sku, row.supplierName, row.supplierPhone].some((value) => value.toLowerCase().includes(needle))
+                    })
+                    .sort((a, b) => (a.supplierName || 'No supplier').localeCompare(b.supplierName || 'No supplier') || a.nameEn.localeCompare(b.nameEn))
+                    .map((row) => (
+                      <tr key={row.id} className={row.out ? 'out' : 'low'}>
+                        <td data-label={t('Supplier', 'អ្នកផ្គត់ផ្គង់')}>{row.supplierName || t('No supplier', 'គ្មានអ្នកផ្គត់ផ្គង់')}</td>
+                        <td data-label={t('Phone', 'ទូរស័ព្ទ')}>{row.supplierPhone || '—'}</td>
+                        <td data-label={t('Item', 'ទំនិញ')}>{lang === 'km' ? row.nameKm : row.nameEn}</td>
+                        <td data-label={t('Barcode', 'បាកូដ')}>{row.barcode || row.sku}</td>
+                        <td className="num" data-label={t('On hand', 'នៅសល់')}>{qtyText(row.onHand)}</td>
+                        <td className="num" data-label={t('Reorder', 'បញ្ជាទិញឡើងវិញ')}>{qtyText(row.reorderPoint)}</td>
+                        <td className="num" data-label={t('Buy qty', 'ចំនួនទិញ')}>{buyQty(row.onHand, row.reorderPoint)}</td>
+                        <td data-label={t('Status', 'ស្ថានភាព')}>{row.out ? t('Out of stock', 'អស់ស្តុក') : t('Low stock', 'ស្តុកទាប')}</td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : null}
         {tab === 'promotions' ? (
           <>
             <form
@@ -345,6 +431,10 @@ export function AdminDashboard({
                   const result = await api.exportFile('outofstock', 'xls')
                   if (!result.ok) setError(result.error)
                 }}>{t('Out of stock Excel', 'អស់ស្តុក Excel')}</button>
+                <button type="button" onClick={async () => {
+                  const result = await api.exportFile('purchase', 'xls')
+                  if (!result.ok) setError(result.error)
+                }}>{t('Purchase list Excel', 'បញ្ជីទិញ Excel')}</button>
               </div>
             ) : null}
             {stockPick ? <FilterChip label={`${t('Showing', 'បង្ហាញ')}: ${stockPickLabel}`} clearLabel={t('Clear', 'លុប')} onClear={() => setStockPick('')} /> : null}
