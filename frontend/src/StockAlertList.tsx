@@ -68,3 +68,31 @@ export function StockAlertList({
     </div>
   )
 }
+
+export function WaitingPriceSummary({
+  lang,
+  count,
+  forManager = false,
+  onSetPrice
+}: {
+  lang: Lang
+  count: number
+  forManager?: boolean
+  onSetPrice?: () => void
+}) {
+  const t = (en: string, km: string) => (lang === 'km' ? km : en)
+  if (!count) return null
+  return (
+    <div className="stock-alert">
+      <b>{t('Waiting for manager selling price', 'រង់ចាំអ្នកគ្រប់គ្រងកំណត់តម្លៃលក់')} · {count}</b>
+      <p className="hint">
+        {forManager
+          ? t('Set the selling price before these items can be sold.', 'កំណត់តម្លៃលក់ មុនទំនិញទាំងនេះអាចលក់បាន។')
+          : t('Ask the manager to set the selling price before these items can be sold.', 'សូមឱ្យអ្នកគ្រប់គ្រងកំណត់តម្លៃលក់ មុនទំនិញទាំងនេះអាចលក់បាន។')}
+      </p>
+      {forManager && onSetPrice ? (
+        <button type="button" className="stock-alert-action" onClick={onSetPrice}>{t('Set selling price', 'កំណត់តម្លៃលក់')}</button>
+      ) : null}
+    </div>
+  )
+}

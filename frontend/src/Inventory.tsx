@@ -3,7 +3,7 @@ import { formatUsd } from '@sleuk/shared/money.ts'
 import type { PendingPriceRow, StockChangeRow, SupplierRow } from '@sleuk/shared/types.ts'
 import { api } from './api'
 import { BarChart } from './Charts'
-import { StockAlertList } from './StockAlertList'
+import { StockAlertList, WaitingPriceSummary } from './StockAlertList'
 
 type Lang = 'en' | 'km'
 type StockRow = {
@@ -197,21 +197,7 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
       {showTitle ? <h1>{t('Inventory', 'ស្តុក')}</h1> : null}
       {error ? <p className="banner bad">{error}</p> : null}
       {notice ? <p className="banner ok">{notice}</p> : null}
-      {pending.length && !canPrice ? (
-        <StockAlertList
-          lang={lang}
-          title={t('Waiting for manager selling price', 'រង់ចាំអ្នកគ្រប់គ្រងកំណត់តម្លៃលក់')}
-          qtyLabelEn="Waiting qty"
-          qtyLabelKm="ចំនួនរង់ចាំ"
-          rows={pending.map((row) => ({
-            id: row.id,
-            barcode: row.barcode,
-            nameEn: row.nameEn,
-            nameKm: row.nameKm,
-            qty: row.pendingQty
-          }))}
-        />
-      ) : null}
+      {pending.length && !canPrice ? <WaitingPriceSummary lang={lang} count={pending.length} /> : null}
       {canPrice && (pending.length || pricesOnly) ? (
         <div className="price-panel" id="set-selling-price">
           <h2 className="text-xl font-bold tracking-tight">{t('Set selling price', 'កំណត់តម្លៃលក់')}</h2>

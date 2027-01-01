@@ -4,7 +4,7 @@ import { formatKhr, formatUsd } from '@sleuk/shared/money.ts'
 import { api } from './api'
 import { InventoryPanel } from './Inventory'
 import { BarChart, ChartGrid, DonutChart, FilterChip, LineChart, StatCard, StatGrid } from './Charts'
-import { StockAlertList } from './StockAlertList'
+import { StockAlertList, WaitingPriceSummary } from './StockAlertList'
 
 type Lang = 'en' | 'km'
 type Tab = 'prices' | 'inventory' | 'purchase' | 'stock' | 'promotions' | 'sales' | 'imports' | 'shifts' | 'users'
@@ -100,14 +100,21 @@ export function AdminDashboard({
   const [importPick, setImportPick] = useState('')
   const [purchaseQuery, setPurchaseQuery] = useState('')
   const [stockQuery, setStockQuery] = useState('')
+  const [waitingCount, setWaitingCount] = useState(0)
   const t = (en: string, km: string) => (lang === 'km' ? km : en)
 
   const loadStock = () => {
     void api.adminStock().then((res) => (res.ok && res.data ? setStock(res.data) : setError(res.ok ? 'No stock' : res.error)))
   }
+  const loadWaiting = () => {
+    void api.pendingPrices().then((res) => {
+      if (res.ok && res.data) setWaitingCount(res.data.length)
+    })
+  }
 
   useEffect(() => {
     loadStock()
+    loadWaiting()
   }, [])
 
   useEffect(() => {
@@ -278,8 +285,9 @@ export function AdminDashboard({
             }))}
           />
         ) : null}
-        {tab === 'prices' ? <InventoryPanel lang={lang} onChanged={loadStock} perms={snap.user?.perms || []} showTitle={false} pricesOnly /> : null}
-        {tab === 'inventory' ? <InventoryPanel lang={lang} onChanged={loadStock} perms={snap.user?.perms || []} showTitle={false} /> : null}
+        {tab !== 'prices' && tab !== 'inventory' ? <WaitingPriceSummary lang={lang} count={waitingCount} forManager onSetPrice={() => setTab('prices')} /> : null}
+        {tab === 'prices' ? <InventoryPanel lang={lang} onChanged={() => { loadStock(); loadWaiting() }} perms={snap.user?.perms || []} showTitle={false} pricesOnly /> : null}
+        {tab === 'inventory' ? <InventoryPanel lang={lang} onChanged={() => { loadStock(); loadWaiting() }} perms={snap.user?.perms || []} showTitle={false} /> : null}
         {tab === 'purchase' ? (
           <>
             <p className="hint">{t('Out of stock and low stock items to buy from suppliers.', 'ទំនិញអស់ស្តុក និងស្តុកទាប សម្រាប់ទិញពីអ្នកផ្គត់ផ្គង់។')}</p>

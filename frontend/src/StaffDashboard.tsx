@@ -4,7 +4,7 @@ import { formatUsd } from '@sleuk/shared/money.ts'
 import { api } from './api'
 import { InventoryPanel } from './Inventory'
 import { StatCard, StatGrid } from './Charts'
-import { StockAlertList } from './StockAlertList'
+import { StockAlertList, WaitingPriceSummary } from './StockAlertList'
 
 type Lang = 'en' | 'km'
 type Tab = 'overview' | 'available' | 'out' | 'low' | 'waiting' | 'stock'
@@ -127,20 +127,10 @@ export function StaffDashboard({
                     qty: qtyText(canSeeWaiting ? row.onHand : row.sellable)
                   }))}
                 />
-                {canSeeWaiting ? (
-                  <StockAlertList
-                    lang={lang}
-                    title={t('Waiting for manager selling price', 'រង់ចាំអ្នកគ្រប់គ្រងកំណត់តម្លៃលក់')}
-                    rows={data.waitingRows.map((row) => ({
-                      id: row.id,
-                      barcode: row.barcode,
-                      nameEn: row.nameEn,
-                      nameKm: row.nameKm,
-                      qty: qtyText(row.onHand)
-                    }))}
-                  />
-                ) : null}
+                {canSeeWaiting ? <WaitingPriceSummary lang={lang} count={data.waitingPrice} /> : null}
               </>
+            ) : tab === 'waiting' ? (
+              <WaitingPriceSummary lang={lang} count={data.waitingPrice} />
             ) : (
               <>
                 <input

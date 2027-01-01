@@ -539,6 +539,16 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 700; }
   color: var(--ink);
 }
 .stock-alert .hint { margin: 0; color: #9d3b32; }
+.stock-alert-action {
+  justify-self: start;
+  min-height: var(--control);
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--green);
+  color: white;
+  padding: 0 14px;
+  font-weight: 700;
+}
 .stock-alert .table {
   overflow: visible;
 }
