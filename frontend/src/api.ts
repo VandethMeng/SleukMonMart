@@ -1,4 +1,4 @@
-import type { ActionResult, AdminImportReport, AdminSalesReport, AdminShiftReport, AdminStockRow, CdpSnapshot, ProductView, PromotionRow, RecentOrder, Snapshot, StaffAdminData, StockChangeRow, SupplierRow, XReport } from '@sleuk/shared/types.ts'
+import type { ActionResult, AdminImportReport, AdminSalesReport, AdminShiftReport, AdminStockRow, CdpSnapshot, PendingPriceRow, ProductView, PromotionRow, RecentOrder, Snapshot, StaffAdminData, StockChangeRow, SupplierRow, XReport } from '@sleuk/shared/types.ts'
 
 const TOKEN_KEY = 'sleuk.token'
 
@@ -143,6 +143,8 @@ export const api = {
   addProduct: (body: Record<string, string>) => request<ActionResult<{ id: string; barcode: string }>>('/api/stock/product', { method: 'POST', body: JSON.stringify(body) }),
   writeOff: (body: Record<string, string>) => request<ActionResult>('/api/stock/writeoff', { method: 'POST', body: JSON.stringify(body) }),
   setDiscount: (productId: string, kind: string, value: string) => request<ActionResult>('/api/stock/discount', { method: 'POST', body: JSON.stringify({ productId, kind, value }) }),
+  pendingPrices: () => request<ActionResult<PendingPriceRow[]>>('/api/stock/pending-prices'),
+  setSellingPrice: (productId: string, price: string) => request<ActionResult>('/api/stock/price', { method: 'POST', body: JSON.stringify({ productId, price }) }),
   promotions: () => request<ActionResult<PromotionRow[]>>('/api/promotions'),
   savePromotion: (body: Record<string, string | boolean>) => request<ActionResult>('/api/promotions', { method: 'POST', body: JSON.stringify(body) }),
   setPromotionActive: (id: string, active: boolean) => request<ActionResult>('/api/promotions/active', { method: 'POST', body: JSON.stringify({ id, active }) }),

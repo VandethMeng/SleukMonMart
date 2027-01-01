@@ -367,6 +367,13 @@ app.get('/api/stock/photo/:id', async (req, reply) => {
   })
 })
 
+app.get('/api/stock/pending-prices', async (req) => authed(req as { token?: string }, () => service.pendingPrices()))
+
+app.post('/api/stock/price', async (req) => {
+  const body = req.body as { productId?: string; price?: string }
+  return authed(req as { token?: string }, () => service.setSellingPrice(body.productId || '', body.price || ''))
+})
+
 app.post('/api/stock/discount', async (req) => {
   const body = req.body as { productId?: string; kind?: string; value?: string }
   return authed(req as { token?: string }, () => service.setItemDiscount(body.productId || '', body.kind || 'none', body.value || '0'))

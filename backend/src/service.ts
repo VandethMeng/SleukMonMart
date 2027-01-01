@@ -42,6 +42,7 @@ import type {
   AdminShiftReport,
   StockChangeRow,
   SupplierRow,
+  PendingPriceRow,
   PromotionRow,
   StaffAdminData,
   StaffUserRow,
@@ -357,7 +358,7 @@ export class PosService {
         (SELECT COALESCE(SUM(CAST(qty AS REAL)), 0) FROM stock_movements m WHERE m.product_id = p.id) AS on_hand
        FROM products p JOIN product_barcodes b ON b.product_id = p.id
        WHERE p.active = 1 ORDER BY p.category, p.name_en`
-    ).all() as Row[]).map(productRow)
+    ).all() as Row[]).map((row) => productRow({ ...row, on_hand: this.sellableOnHand(row.id).toString() }))
   }
 
   scan(code: string, qtyRaw = '1'): ActionResult {
@@ -399,6 +400,9 @@ export class PosService {
     if (!product) return { ok: false, error: 'Item not found' }
     const qty = dec(qtyRaw || '1')
     if (qty.lte(0)) return { ok: false, error: 'Quantity must be positive' }
+    if (dec(product.list_price).lte(0)) {
+      return { ok: false, error: `Manager must set selling price: ${product.name_en}`, snapshot: this.snapshot() }
+    }
     if (product.min_age && !ageOk) {
       return {
         ok: false,
@@ -1290,7 +1294,7 @@ export class PosService {
 
   stockList(): Row[] {
     this.need('stock.read')
-    return this.db
+    return (this.db
       .prepare(
         `SELECT p.id, p.sku, p.name_en, p.name_km, p.category, p.reorder_point, p.list_price, p.discount_kind, p.discount_value, p.photo_file, p.supplier_id,
           COALESCE((SELECT barcode FROM product_barcodes WHERE product_id = p.id LIMIT 1), '') AS barcode,
@@ -1300,7 +1304,11 @@ export class PosService {
          FROM products p LEFT JOIN suppliers s ON s.id = p.supplier_id
          WHERE p.active = 1 ORDER BY p.category, p.name_en`
       )
-      .all() as Row[]
+      .all() as Row[]).map((row) => ({
+      ...row,
+      pending_qty: this.pendingOnHand(row.id).toString(),
+      sellable_qty: this.sellableOnHand(row.id).toString()
+    }))
   }
 
   lookupStockCode(code: string): ActionResult<{
@@ -1351,42 +1359,32 @@ export class PosService {
     if (!gate.ok) return gate
     const qty = dec(input.qty)
     if (qty.lte(0)) return { ok: false, error: 'Quantity must be positive' }
+    const canPrice = Boolean(this.session?.perms.includes('product.price'))
     const price = dec(input.price || '0')
-    if (price.lte(0)) return { ok: false, error: 'Selling price is required' }
+    if (canPrice && price.lte(0)) return { ok: false, error: 'Selling price is required' }
     const supplier = this.requireSupplier(input.supplierId)
     if (!supplier.ok) return supplier
     const product = this.db.prepare('SELECT id, sku FROM products WHERE id = ? AND active = 1').get(input.productId) as { id: string; sku: string } | undefined
     if (!product) return { ok: false, error: 'Unknown product' }
-    const batchId = randomUUID()
-    const at = new Date().toISOString()
-    const sellPrice = fixed(price, 4)
-    const lot = this.nextLot(product.id, product.sku)
-    tx(this.db, () => {
-      this.db
-        .prepare(
-          `INSERT INTO inventory_batches (id, product_id, batch_code, expiry_date, unit_cost_usd, sell_price_usd, received_at, supplier_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(batchId, input.productId, lot, input.expiry || null, fixed(dec(input.cost || '0'), 4), sellPrice, at, input.supplierId)
-      this.db.prepare('UPDATE products SET list_price = ?, supplier_id = ? WHERE id = ?').run(sellPrice, input.supplierId, input.productId)
-      this.movement({
-        productId: input.productId,
-        batchId,
-        type: 'grn',
-        qty: fixed(qty, 3),
-        cost: fixed(dec(input.cost || '0'), 4),
-        refType: 'grn',
-        refId: batchId,
-        key: randomUUID()
-      })
-      this.audit('stock.grn', 'batch', batchId, input)
+    const lot = this.postReceipt({
+      productId: product.id,
+      sku: product.sku,
+      qty,
+      cost: input.cost,
+      price: canPrice ? fixed(price, 4) : '',
+      expiry: input.expiry,
+      supplierId: input.supplierId,
+      approvePrice: canPrice
     })
+    this.audit('stock.grn', 'batch', lot.batchId, input)
     this.bump()
-    return { ok: true, snapshot: this.snapshot(), toast: `Stock received · lot ${lot}` }
+    return { ok: true, snapshot: this.snapshot(), toast: canPrice ? `Stock received · lot ${lot.lot}` : `Stock received · lot ${lot.lot} · waiting for manager price` }
   }
 
   receiveTemplate(): ActionResult<ExportTable> {
     const gate = this.need('stock.grn')
     if (!gate.ok) return gate
+    const canPrice = Boolean(this.session?.perms.includes('product.price'))
     const rows = this.db
       .prepare(
         `SELECT COALESCE((SELECT barcode FROM product_barcodes WHERE product_id = p.id LIMIT 1), p.sku) AS barcode,
@@ -1400,8 +1398,12 @@ export class PosService {
       snapshot: this.snapshot(),
       data: {
         title: 'Stock import',
-        headers: ['Barcode', 'Quantity', 'Selling price', 'Unit cost', 'Expiry', 'Supplier'],
-        rows: rows.map((row) => [row.barcode, '', row.list_price, '', '', row.supplier_name])
+        headers: canPrice
+          ? ['Barcode', 'Quantity', 'Selling price', 'Unit cost', 'Expiry', 'Supplier']
+          : ['Barcode', 'Quantity', 'Unit cost', 'Expiry', 'Supplier'],
+        rows: rows.map((row) => canPrice
+          ? [row.barcode, '', row.list_price, '', '', row.supplier_name]
+          : [row.barcode, '', '', '', row.supplier_name])
       }
     }
   }
@@ -1419,14 +1421,17 @@ export class PosService {
     if (table.length < 2) return { ok: false, error: 'Excel file has no stock rows', snapshot: this.snapshot() }
     const headers = table[0].map((cell) => cell.trim().toLowerCase())
     const col = (...names: string[]) => headers.findIndex((header) => names.includes(header))
+    if (col('item name', 'name', 'product') >= 0 && col('current stock', 'stock') >= 0) {
+      return this.importInventorySheet(table)
+    }
     const codeCol = col('barcode', 'sku')
     const qtyCol = col('quantity', 'qty')
     const priceCol = col('selling price', 'price', 'sell price')
     const costCol = col('unit cost', 'cost')
     const expiryCol = col('expiry', 'expiry date')
     const supplierCol = col('supplier', 'supplier name')
-    if (codeCol < 0 || qtyCol < 0 || priceCol < 0 || supplierCol < 0) {
-      return { ok: false, error: 'Excel needs columns: Barcode, Quantity, Selling price, Supplier', snapshot: this.snapshot() }
+    if (codeCol < 0 || qtyCol < 0 || supplierCol < 0) {
+      return { ok: false, error: 'Excel needs columns: Barcode, Quantity, Supplier. Or use the inventory file with Item Name and Current Stock.', snapshot: this.snapshot() }
     }
     const pending: { productId: string; qty: string; cost: string; price: string; expiry: string; supplierId: string; line: number }[] = []
     const errors: string[] = []
@@ -1453,11 +1458,11 @@ export class PosService {
         errors.push(`Row ${line}: supplier is required`)
         return
       }
-      const price = String(row[priceCol] || product.list_price || '').trim()
+      const price = priceCol >= 0 ? String(row[priceCol] || product.list_price || '').trim() : String(product.list_price || '')
       pending.push({
         productId: product.id,
         qty,
-        cost: costCol >= 0 ? String(row[costCol] || '0').trim() : '0',
+        cost: costCol >= 0 ? parseUsd(String(row[costCol] || '0')) : '0',
         price,
         expiry: expiryCol >= 0 ? normalizeExpiry(String(row[expiryCol] || '')) : '',
         supplierId: supplier.id,
@@ -1499,9 +1504,10 @@ export class PosService {
     const sku = barcode
     const qty = dec(input.qty || '0')
     if (qty.lt(0)) return { ok: false, error: 'Quantity cannot be negative' }
-    if (dec(input.price || '0').lte(0)) return { ok: false, error: 'Selling price is required' }
+    const canPrice = Boolean(this.session?.perms.includes('product.price'))
+    if (canPrice && dec(input.price || '0').lte(0)) return { ok: false, error: 'Selling price is required' }
     const id = randomUUID()
-    const at = new Date().toISOString()
+    const listPrice = canPrice ? fixed(dec(input.price || '0'), 4) : '0.0000'
     let lot = ''
     tx(this.db, () => {
       this.db
@@ -1509,31 +1515,73 @@ export class PosService {
           `INSERT INTO products (id, sku, name_en, name_km, category, list_price, tax_rate, min_age, reorder_point, price_currency, supplier_id)
            VALUES (?, ?, ?, ?, ?, ?, '0', NULL, '0', 'USD', ?)`
         )
-        .run(id, sku, nameEn, nameKm, input.category.trim() || 'Grocery', fixed(dec(input.price || '0'), 4), input.supplierId)
+        .run(id, sku, nameEn, nameKm, input.category.trim() || 'Grocery', listPrice, input.supplierId)
       this.db.prepare('INSERT INTO product_barcodes (barcode, product_id, symbology) VALUES (?, ?, ?)').run(barcode, id, /^\d{13}$/.test(barcode) ? 'ean13' : 'code128')
       if (qty.gt(0)) {
-        const batchId = randomUUID()
-        lot = this.nextLot(id, sku)
-        this.db
-          .prepare(
-            `INSERT INTO inventory_batches (id, product_id, batch_code, expiry_date, unit_cost_usd, sell_price_usd, received_at, supplier_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-          )
-          .run(batchId, id, lot, input.expiry || null, fixed(dec(input.cost || '0'), 4), fixed(dec(input.price), 4), at, input.supplierId)
-        this.movement({
+        lot = this.postReceipt({
           productId: id,
-          batchId,
-          type: 'grn',
-          qty: fixed(qty, 3),
-          cost: fixed(dec(input.cost || '0'), 4),
-          refType: 'grn',
-          refId: batchId,
-          key: randomUUID()
-        })
+          sku,
+          qty,
+          cost: input.cost,
+          price: canPrice ? listPrice : '',
+          expiry: input.expiry,
+          supplierId: input.supplierId,
+          approvePrice: canPrice
+        }).lot
       }
       this.audit('stock.product', 'product', id, input)
     })
     this.bump()
-    return { ok: true, snapshot: this.snapshot(), toast: lot ? `Item added · barcode ${barcode} · lot ${lot}` : `Item added · barcode ${barcode}`, data: { id, barcode } }
+    const wait = !canPrice && qty.gt(0) ? ' · waiting for manager price' : ''
+    return { ok: true, snapshot: this.snapshot(), toast: lot ? `Item added · barcode ${barcode} · lot ${lot}${wait}` : `Item added · barcode ${barcode}`, data: { id, barcode } }
+  }
+
+  pendingPrices(): ActionResult<PendingPriceRow[]> {
+    const gate = this.need('stock.read')
+    if (!gate.ok) return gate
+    const rows = this.db
+      .prepare(
+        `SELECT p.id, p.name_en, p.name_km, p.list_price,
+          COALESCE((SELECT barcode FROM product_barcodes WHERE product_id = p.id LIMIT 1), p.sku) AS barcode,
+          (SELECT b.unit_cost_usd FROM inventory_batches b WHERE b.product_id = p.id AND b.price_status = 'pending' ORDER BY b.received_at DESC LIMIT 1) AS cost
+         FROM products p
+         WHERE p.active = 1
+         ORDER BY p.name_en`
+      )
+      .all() as Row[]
+    return {
+      ok: true,
+      snapshot: this.snapshot(),
+      data: rows
+        .map((row) => ({
+          id: row.id,
+          barcode: row.barcode,
+          nameEn: row.name_en,
+          nameKm: row.name_km,
+          pendingQty: fixed(this.pendingOnHand(row.id), 3),
+          onHand: fixed(this.onHand(row.id), 3),
+          costUsd: row.cost ? fixed(dec(row.cost), 4) : '',
+          currentPrice: fixed(dec(row.list_price || 0), 2)
+        }))
+        .filter((row) => dec(row.pendingQty).gt(0) || dec(row.currentPrice).lte(0))
+    }
+  }
+
+  setSellingPrice(productId: string, priceRaw: string): ActionResult {
+    const gate = this.need('product.price')
+    if (!gate.ok) return gate
+    const price = dec(priceRaw || '0')
+    if (price.lte(0)) return { ok: false, error: 'Selling price is required' }
+    const product = this.db.prepare('SELECT id, name_en FROM products WHERE id = ? AND active = 1').get(productId) as { id: string; name_en: string } | undefined
+    if (!product) return { ok: false, error: 'Unknown product' }
+    const sellPrice = fixed(price, 4)
+    tx(this.db, () => {
+      this.db.prepare('UPDATE products SET list_price = ? WHERE id = ?').run(sellPrice, productId)
+      this.db.prepare(`UPDATE inventory_batches SET sell_price_usd = ?, price_status = 'approved' WHERE product_id = ? AND price_status = 'pending'`).run(sellPrice, productId)
+      this.audit('product.price', 'product', productId, { price: sellPrice })
+    })
+    this.bump()
+    return { ok: true, snapshot: this.snapshot(), toast: `Selling price saved · ${product.name_en}` }
   }
 
   async saveProductPhoto(productId: string, mime: string, dataBase64: string): Promise<ActionResult> {
@@ -1974,13 +2022,18 @@ export class PosService {
 
   private assertCanSell(productId: string, nameEn: string, qty: Decimal, orderId: string): ActionResult {
     const available = this.availableToSell(productId, orderId)
-    if (available.lte(0)) return { ok: false, error: `Out of stock: ${nameEn}`, snapshot: this.snapshot() }
+    if (available.lte(0)) {
+      if (this.pendingOnHand(productId).gt(0) || this.sellableOnHand(productId).lte(0) && this.onHand(productId).gt(0)) {
+        return { ok: false, error: `Manager must set selling price: ${nameEn}`, snapshot: this.snapshot() }
+      }
+      return { ok: false, error: `Out of stock: ${nameEn}`, snapshot: this.snapshot() }
+    }
     if (qty.gt(available)) return { ok: false, error: `Not enough stock: ${nameEn} (${String(Number(fixed(available, 3)))} left)`, snapshot: this.snapshot() }
     return { ok: true, snapshot: this.snapshot() }
   }
 
   private availableToSell(productId: string, exceptOrderId?: string): Decimal {
-    return this.onHand(productId).minus(this.reserved(productId, exceptOrderId))
+    return this.sellableOnHand(productId).minus(this.reserved(productId, exceptOrderId))
   }
 
   private reserved(productId: string, exceptOrderId?: string): Decimal {
@@ -2039,10 +2092,13 @@ export class PosService {
 
   private consume(productId: string, qtyRaw: string, type: string, refType: string, refId: string): void {
     let left = dec(qtyRaw)
-    if (this.onHand(productId).lt(left)) throw new Error('Not enough stock')
+    const saleOnly = type === 'sale'
+    if ((saleOnly ? this.sellableOnHand(productId) : this.onHand(productId)).lt(left)) throw new Error('Not enough stock')
     const batches = this.db
       .prepare(
-        `SELECT id, unit_cost_usd FROM inventory_batches WHERE product_id = ? AND status = 'active' ORDER BY (expiry_date IS NULL), expiry_date, received_at`
+        saleOnly
+          ? `SELECT id, unit_cost_usd FROM inventory_batches WHERE product_id = ? AND status = 'active' AND price_status = 'approved' ORDER BY (expiry_date IS NULL), expiry_date, received_at`
+          : `SELECT id, unit_cost_usd FROM inventory_batches WHERE product_id = ? AND status = 'active' ORDER BY (expiry_date IS NULL), expiry_date, received_at`
       )
       .all(productId) as Row[]
     for (const batch of batches) {
@@ -2622,6 +2678,170 @@ export class PosService {
     return { ok: true, snapshot: this.snapshot() }
   }
 
+  private importInventorySheet(table: string[][]): ActionResult<{ imported: number; errors: string[] }> {
+    const headers = table[0].map((cell) => cell.trim().toLowerCase())
+    const col = (...names: string[]) => headers.findIndex((header) => names.includes(header))
+    const nameCol = col('item name', 'name', 'product')
+    const categoryCol = col('category')
+    const qtyCol = col('current stock', 'stock', 'quantity', 'qty')
+    const unitCol = col('unit')
+    const minCol = col('min stock', 'min', 'reorder point')
+    const costCol = col('unit purchase price', 'purchase price', 'unit cost')
+    const priceCol = col('selling price', 'sell price', 'price')
+    const canPrice = Boolean(this.session?.perms.includes('product.price'))
+    if (nameCol < 0 || qtyCol < 0) {
+      return { ok: false, error: 'Excel needs columns: Item Name, Current Stock', snapshot: this.snapshot() }
+    }
+    const grouped = new Map<string, { name: string; category: string; unit: string; qty: Decimal; cost: string; reorder: string; price: string }>()
+    table.slice(1).forEach((row) => {
+      const name = String(row[nameCol] || '').trim()
+      if (!name) return
+      const category = categoryCol >= 0 ? String(row[categoryCol] || '').trim() || 'Grocery' : 'Grocery'
+      const unit = unitCol >= 0 ? String(row[unitCol] || '').trim() || 'ea' : 'ea'
+      const qty = dec(String(row[qtyCol] || '0').replace(/,/g, '') || '0')
+      const key = `${name.toLowerCase()}|${category.toLowerCase()}|${unit.toLowerCase()}`
+      const current = grouped.get(key)
+      const addQty = qty.gt(0) ? qty : dec(0)
+      const price = canPrice && priceCol >= 0 ? parseUsd(String(row[priceCol] || '')) : ''
+      if (!current) {
+        grouped.set(key, {
+          name,
+          category,
+          unit,
+          qty: addQty,
+          cost: costCol >= 0 ? parseUsd(String(row[costCol] || '0')) : '0',
+          reorder: minCol >= 0 ? String(row[minCol] || '0').trim() || '0' : '0',
+          price
+        })
+        return
+      }
+      current.qty = current.qty.plus(addQty)
+      if (costCol >= 0 && parseUsd(String(row[costCol] || '0')) !== '0') current.cost = parseUsd(String(row[costCol] || '0'))
+      if (canPrice && price && dec(price).gt(0)) current.price = price
+    })
+    if (!grouped.size) return { ok: false, error: 'No stock rows to import', snapshot: this.snapshot() }
+    let imported = 0
+    let waiting = 0
+    tx(this.db, () => {
+      for (const item of grouped.values()) {
+        const existing = this.findProductByName(item.name, item.category, item.unit)
+        const productId = existing?.id || this.createImportedProduct(item)
+        if (existing) {
+          this.db.prepare('UPDATE products SET category = ?, unit = ?, reorder_point = ? WHERE id = ?').run(item.category, item.unit, item.reorder, productId)
+        }
+        const approvePrice = canPrice && dec(item.price || '0').gt(0)
+        if (item.qty.gt(0)) {
+          const product = this.db.prepare('SELECT sku FROM products WHERE id = ?').get(productId) as { sku: string }
+          this.postReceipt({
+            productId,
+            sku: product.sku,
+            qty: item.qty,
+            cost: item.cost,
+            price: approvePrice ? item.price : '',
+            expiry: '',
+            supplierId: existing?.supplier_id || '',
+            approvePrice
+          })
+        } else if (approvePrice) {
+          this.db.prepare('UPDATE products SET list_price = ? WHERE id = ?').run(fixed(dec(item.price), 4), productId)
+        }
+        if (approvePrice) {
+          this.db.prepare(`UPDATE inventory_batches SET sell_price_usd = ?, price_status = 'approved' WHERE product_id = ? AND price_status = 'pending'`).run(fixed(dec(item.price), 4), productId)
+        } else if (item.qty.gt(0) || !existing) {
+          waiting += 1
+        }
+        imported += 1
+      }
+    })
+    this.audit('stock.import', 'product', '', { imported, source: 'inventory-sheet' })
+    this.bump()
+    return {
+      ok: true,
+      snapshot: this.snapshot(),
+      toast: waiting
+        ? `Imported ${imported} items · waiting for manager selling price`
+        : `Imported ${imported} items`,
+      data: { imported, errors: [] }
+    }
+  }
+
+  private createImportedProduct(item: { name: string; category: string; unit: string; reorder: string }): string {
+    const id = randomUUID()
+    const barcode = this.nextBarcode()
+    this.db
+      .prepare(
+        `INSERT INTO products (id, sku, name_en, name_km, category, unit, list_price, tax_rate, min_age, reorder_point, price_currency, supplier_id)
+         VALUES (?, ?, ?, ?, ?, ?, '0.0000', '0', NULL, ?, 'USD', NULL)`
+      )
+      .run(id, barcode, item.name, item.name, item.category, item.unit, item.reorder || '0')
+    this.db.prepare('INSERT INTO product_barcodes (barcode, product_id, symbology) VALUES (?, ?, ?)').run(barcode, id, 'ean13')
+    return id
+  }
+
+  private findProductByName(name: string, category: string, unit: string): { id: string; sku: string; supplier_id: string | null } | undefined {
+    return this.db
+      .prepare(
+        `SELECT id, sku, supplier_id FROM products
+         WHERE active = 1 AND (name_en = ? OR name_km = ?) AND category = ? AND unit = ?
+         LIMIT 1`
+      )
+      .get(name, name, category, unit) as { id: string; sku: string; supplier_id: string | null } | undefined
+  }
+
+  private postReceipt(input: {
+    productId: string
+    sku: string
+    qty: Decimal
+    cost: string
+    price: string
+    expiry: string
+    supplierId: string
+    approvePrice: boolean
+  }): { batchId: string; lot: string } {
+    const batchId = randomUUID()
+    const lot = this.nextLot(input.productId, input.sku)
+    const at = new Date().toISOString()
+    const sellPrice = input.approvePrice ? fixed(dec(input.price || '0'), 4) : null
+    this.db
+      .prepare(
+        `INSERT INTO inventory_batches (id, product_id, batch_code, expiry_date, unit_cost_usd, sell_price_usd, received_at, supplier_id, price_status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(batchId, input.productId, lot, input.expiry || null, fixed(dec(input.cost || '0'), 4), sellPrice, at, input.supplierId || null, input.approvePrice ? 'approved' : 'pending')
+    if (input.approvePrice && input.supplierId) {
+      this.db.prepare('UPDATE products SET list_price = ?, supplier_id = ? WHERE id = ?').run(sellPrice, input.supplierId, input.productId)
+    } else if (input.approvePrice) {
+      this.db.prepare('UPDATE products SET list_price = ? WHERE id = ?').run(sellPrice, input.productId)
+    } else if (input.supplierId) {
+      this.db.prepare('UPDATE products SET supplier_id = ? WHERE id = ?').run(input.supplierId, input.productId)
+    }
+    this.movement({
+      productId: input.productId,
+      batchId,
+      type: 'grn',
+      qty: fixed(input.qty, 3),
+      cost: fixed(dec(input.cost || '0'), 4),
+      refType: 'grn',
+      refId: batchId,
+      key: randomUUID()
+    })
+    return { batchId, lot }
+  }
+
+  private sellableOnHand(productId: string): Decimal {
+    const batches = this.db
+      .prepare(`SELECT id FROM inventory_batches WHERE product_id = ? AND status = 'active' AND COALESCE(price_status, 'approved') = 'approved'`)
+      .all(productId) as { id: string }[]
+    return batches.reduce((sum, batch) => sum.plus(this.batchOnHand(batch.id)), dec(0))
+  }
+
+  private pendingOnHand(productId: string): Decimal {
+    const batches = this.db
+      .prepare(`SELECT id FROM inventory_batches WHERE product_id = ? AND status = 'active' AND price_status = 'pending'`)
+      .all(productId) as { id: string }[]
+    return batches.reduce((sum, batch) => sum.plus(this.batchOnHand(batch.id)), dec(0))
+  }
+
   private requireSupplier(id: string): ActionResult {
     if (!id) return { ok: false, error: 'Supplier is required' }
     const row = this.db.prepare('SELECT id FROM suppliers WHERE id = ?').get(id) as { id: string } | undefined
@@ -2668,6 +2888,13 @@ function unitDiscount(product: Row): Decimal {
   if (kind === 'percent') return price.mul(value.gt(100) ? 100 : value).div(100)
   if (kind === 'amount') return value.gt(price) ? price : value
   return dec(0)
+}
+
+function parseUsd(value: string): string {
+  const cleaned = value.replace(/[$,\s]/g, '').trim()
+  if (!cleaned) return '0'
+  const amount = Number(cleaned)
+  return Number.isFinite(amount) ? String(amount) : '0'
 }
 
 function productRow(row: Row): ProductView {

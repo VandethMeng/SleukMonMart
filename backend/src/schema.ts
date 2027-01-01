@@ -296,6 +296,7 @@ const PERMS: Record<string, string[]> = {
     'stock.grn',
     'stock.writeoff',
     'stock.count',
+    'product.price',
     'product.discount',
     'promo.manage',
     'report.admin'
@@ -373,6 +374,7 @@ export const PERM_OPTIONS: { id: string; labelEn: string; labelKm: string }[] = 
   { id: 'stock.grn', labelEn: 'Add stock', labelKm: 'បន្ថែមស្តុក' },
   { id: 'stock.writeoff', labelEn: 'Write off', labelKm: 'កាត់ស្តុក' },
   { id: 'stock.count', labelEn: 'Count stock', labelKm: 'រាប់ស្តុក' },
+  { id: 'product.price', labelEn: 'Set selling price', labelKm: 'កំណត់តម្លៃលក់' },
   { id: 'product.discount', labelEn: 'Item discount', labelKm: 'បញ្ចុះទំនិញ' },
   { id: 'promo.manage', labelEn: 'Promotions', labelKm: 'ប្រូម៉ូសិន' },
   { id: 'report.admin', labelEn: 'Reports', labelKm: 'របាយការណ៍' },
@@ -411,6 +413,9 @@ export function migrate(db: Sql): void {
   }
   if (!cols.some((col) => col.name === 'supplier_id')) {
     db.exec('ALTER TABLE inventory_batches ADD COLUMN supplier_id TEXT')
+  }
+  if (!cols.some((col) => col.name === 'price_status')) {
+    db.exec(`ALTER TABLE inventory_batches ADD COLUMN price_status TEXT NOT NULL DEFAULT 'approved'`)
   }
   const productCols = db.prepare('PRAGMA table_info(products)').all() as { name: string }[]
   if (!productCols.some((col) => col.name === 'supplier_id')) {

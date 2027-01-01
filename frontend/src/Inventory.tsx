@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { formatUsd } from '@sleuk/shared/money.ts'
-import type { StockChangeRow, SupplierRow } from '@sleuk/shared/types.ts'
+import type { PendingPriceRow, StockChangeRow, SupplierRow } from '@sleuk/shared/types.ts'
 import { api } from './api'
 import { BarChart } from './Charts'
 
@@ -20,6 +20,8 @@ type StockRow = {
   supplierName: string
   supplierPhone: string
   hasPhoto: boolean
+  pendingQty: string
+  sellableQty: string
 }
 
 function readPhoto(file: File): Promise<{ mime: string; dataBase64: string }> {
@@ -73,11 +75,14 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
   const [photos, setPhotos] = useState<Record<string, string>>({})
   const [newPhoto, setNewPhoto] = useState<File | null>(null)
   const [importFile, setImportFile] = useState<File | null>(null)
+  const [pending, setPending] = useState<PendingPriceRow[]>([])
+  const [prices, setPrices] = useState<Record<string, string>>({})
   const [scan, setScan] = useState('')
   const scanRef = useRef<HTMLInputElement>(null)
   const nameRef = useRef<HTMLInputElement>(null)
   const lastScan = useRef({ code: '', at: 0 })
   const t = (en: string, km: string) => (lang === 'km' ? km : en)
+  const canPrice = perms.includes('product.price')
   const focusScan = () => window.setTimeout(() => scanRef.current?.focus(), 0)
 
   const load = () => {
@@ -100,7 +105,9 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
         supplierId: String(row.supplier_id ?? ''),
         supplierName: String(row.supplier_name ?? ''),
         supplierPhone: String(row.supplier_phone ?? ''),
-        hasPhoto: Boolean(row.photo_file)
+        hasPhoto: Boolean(row.photo_file),
+        pendingQty: String(row.pending_qty ?? '0'),
+        sellableQty: String(row.sellable_qty ?? row.on_hand ?? '0')
       }))
       setStock(next)
       setDiscounts(Object.fromEntries(next.map((row) => [row.id, { kind: row.discountKind, value: row.discountKind === 'none' ? '' : String(Number(row.discountValue)) }])))
@@ -116,6 +123,12 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
     void api.suppliers().then((res) => {
       if (res.ok && res.data) setSuppliers(res.data)
       else if (!res.ok) setError(res.error)
+    })
+    void api.pendingPrices().then((res) => {
+      if (res.ok && res.data) {
+        setPending(res.data)
+        setPrices((prev) => Object.fromEntries(res.data!.map((row) => [row.id, prev[row.id] || (Number(row.currentPrice) > 0 ? row.currentPrice : '')])))
+      }
     })
   }
 
@@ -150,7 +163,7 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
           productId: product.id,
           qty: '1',
           cost: '',
-          price: product.price,
+          price: canPrice ? product.price : '',
           expiry: '',
           supplierId: product.supplierId
         }
@@ -197,6 +210,51 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
         </div>
         <p className="hint">{t('Known barcode fills Add stock. Unknown barcode opens Add new item. Scan the same item again to add 1.', 'បាកូដដែលមានរួច បំពេញបន្ថែមស្តុក។ បាកូដថ្មី បើកបន្ថែមទំនិញថ្មី។ ស្កេនទំនិញដដែលម្ដងទៀត ដើម្បីបន្ថែម ១។')}</p>
       </form>
+      {pending.length ? (
+        <div className="stock-alert">
+          <b>{t('Waiting for manager selling price', 'រង់ចាំអ្នកគ្រប់គ្រងកំណត់តម្លៃលក់')}</b>
+          <span>{pending.map((row) => (lang === 'km' ? row.nameKm : row.nameEn)).slice(0, 8).join(', ')}{pending.length > 8 ? '…' : ''}</span>
+        </div>
+      ) : null}
+      {canPrice && pending.length ? (
+        <div className="table-scroll">
+          <h2>{t('Set selling price', 'កំណត់តម្លៃលក់')}</h2>
+          <p className="hint">{t('Stock cannot be sold until a manager sets the selling price.', 'ស្តុកមិនអាចលក់បានទេ រហូតដល់អ្នកគ្រប់គ្រងកំណត់តម្លៃលក់។')}</p>
+          <table className="table">
+            <thead>
+              <tr>
+                <th>{t('Barcode', 'បាកូដ')}</th>
+                <th>{t('Item', 'ទំនិញ')}</th>
+                <th>{t('Waiting qty', 'ចំនួនរង់ចាំ')}</th>
+                <th>{t('Unit cost', 'ថ្លៃដើម')}</th>
+                <th>{t('Selling price', 'តម្លៃលក់')}</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {pending.map((row) => (
+                <tr key={row.id}>
+                  <td data-label={t('Barcode', 'បាកូដ')}>{row.barcode}</td>
+                  <td data-label={t('Item', 'ទំនិញ')}>{lang === 'km' ? row.nameKm : row.nameEn}</td>
+                  <td className="num" data-label={t('Waiting qty', 'ចំនួនរង់ចាំ')}>{row.pendingQty}</td>
+                  <td className="num" data-label={t('Unit cost', 'ថ្លៃដើម')}>{row.costUsd ? formatUsd(row.costUsd) : '—'}</td>
+                  <td data-label={t('Selling price', 'តម្លៃលក់')}>
+                    <input value={prices[row.id] || ''} onChange={(e) => setPrices((prev) => ({ ...prev, [row.id]: e.target.value }))} />
+                  </td>
+                  <td data-label="">
+                    <button type="button" onClick={async () => {
+                      const result = await api.setSellingPrice(row.id, prices[row.id] || '')
+                      setNotice(result.ok ? result.toast || 'Selling price saved' : '')
+                      setError(result.ok ? '' : result.error)
+                      if (result.ok) load()
+                    }}>{t('Save price', 'រក្សាទុកតម្លៃ')}</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
       {stock.some((row) => Number(row.onHand) <= 0) ? (
         <div className="stock-alert">
           <b>{t('Out of stock', 'អស់ស្តុក')}</b>
@@ -243,7 +301,7 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
           </select>
         </label>
         <label>{t('Quantity', 'ចំនួន')}<input value={receive.qty} onChange={(e) => setReceive({ ...receive, qty: e.target.value })} required /></label>
-        <label>{t('Selling price', 'តម្លៃលក់')}<input value={receive.price} onChange={(e) => setReceive({ ...receive, price: e.target.value })} required /></label>
+        {canPrice ? <label>{t('Selling price', 'តម្លៃលក់')}<input value={receive.price} onChange={(e) => setReceive({ ...receive, price: e.target.value })} required /></label> : <p className="hint">{t('Manager will set the selling price before this stock can be sold.', 'អ្នកគ្រប់គ្រងនឹងកំណត់តម្លៃលក់ មុនស្តុកនេះអាចលក់បាន។')}</p>}
         <label>{t('Unit cost', 'ថ្លៃដើម')}<input value={receive.cost} onChange={(e) => setReceive({ ...receive, cost: e.target.value })} /></label>
         <label>{t('Expiry', 'ផុតកំណត់')}<input type="date" value={receive.expiry} onChange={(e) => setReceive({ ...receive, expiry: e.target.value })} /></label>
         <label>{t('Supplier', 'អ្នកផ្គត់ផ្គង់')}
@@ -279,7 +337,9 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
         <label className="wide-field">{t('Excel file', 'ឯកសារ Excel')}
           <input type="file" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" onChange={(e) => setImportFile(e.target.files?.[0] || null)} />
         </label>
-        <p className="hint">{t('Fill Quantity, then import. Barcode must already exist. Lot no. is automatic.', 'បំពេញចំនួន រួចនាំចូល។ បាកូដត្រូវមានរួច។ លេខឡូត៍ស្វ័យប្រវត្តិ។')}</p>
+        <p className="hint">{canPrice
+          ? t('Import the inventory Excel with Item Name and Current Stock. Add a Selling price column to set prices now. Lot no. is automatic.', 'នាំចូលឯកសារ Excel ស្តុកដែលមាន Item Name និង Current Stock។ បន្ថែមជួរ Selling price ដើម្បីកំណត់តម្លៃភ្លាម។ លេខឡូត៍ស្វ័យប្រវត្តិ។')
+          : t('Import the inventory Excel with Item Name and Current Stock. Selling price cannot be uploaded. A manager must set it before sale. Lot no. is automatic.', 'នាំចូលឯកសារ Excel ស្តុកដែលមាន Item Name និង Current Stock។ មិនអាចបញ្ចូលតម្លៃលក់បានទេ។ អ្នកគ្រប់គ្រងត្រូវកំណត់មុនលក់។ លេខឡូត៍ស្វ័យប្រវត្តិ។')}</p>
         <div className="form-actions">
           <button type="button" className="ghost" onClick={() => void api.receiveTemplate().then((result) => { if (!result.ok) setError(result.error) })}>{t('Download template', 'ទាញគំរូ')}</button>
           <button type="submit">{t('Import Excel', 'នាំចូល Excel')}</button>
@@ -321,7 +381,7 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
         <label>{t('Name', 'ឈ្មោះ')}<input ref={nameRef} value={item.nameEn} onChange={(e) => setItem({ ...item, nameEn: e.target.value })} required /></label>
         <label>{t('Khmer name', 'ឈ្មោះខ្មែរ')}<input value={item.nameKm} onChange={(e) => setItem({ ...item, nameKm: e.target.value })} /></label>
         <label>{t('Category', 'ប្រភេទ')}<input value={item.category} onChange={(e) => setItem({ ...item, category: e.target.value })} /></label>
-        <label>{t('Price', 'តម្លៃ')}<input value={item.price} onChange={(e) => setItem({ ...item, price: e.target.value })} required /></label>
+        {canPrice ? <label>{t('Price', 'តម្លៃ')}<input value={item.price} onChange={(e) => setItem({ ...item, price: e.target.value })} required /></label> : <p className="hint">{t('Manager will set the selling price before this item can be sold.', 'អ្នកគ្រប់គ្រងនឹងកំណត់តម្លៃលក់ មុនទំនិញនេះអាចលក់បាន។')}</p>}
         <label>{t('Opening qty', 'ចំនួនដើម')}<input value={item.qty} onChange={(e) => setItem({ ...item, qty: e.target.value })} /></label>
         <label>{t('Unit cost', 'ថ្លៃដើម')}<input value={item.cost} onChange={(e) => setItem({ ...item, cost: e.target.value })} /></label>
         <label>{t('Expiry', 'ផុតកំណត់')}<input type="date" value={item.expiry} onChange={(e) => setItem({ ...item, expiry: e.target.value })} /></label>
@@ -439,7 +499,7 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
                 <td data-label={t('Barcode', 'បាកូដ')}>{row.barcode || '—'}</td>
                 <td data-label={t('Item', 'ទំនិញ')}>{lang === 'km' ? row.nameKm : row.nameEn}</td>
                 <td className="num" data-label={t('On hand', 'នៅសល់')}>{row.onHand}</td>
-                <td className="num" data-label={t('Selling price', 'តម្លៃលក់')}>{formatUsd(row.price)}</td>
+                <td className="num" data-label={t('Selling price', 'តម្លៃលក់')}>{Number(row.price) > 0 ? formatUsd(row.price) : t('Waiting', 'រង់ចាំ')}{Number(row.pendingQty) > 0 ? ` · ${t('not for sale', 'មិនទាន់លក់')}` : ''}</td>
                 {perms.includes('product.discount') ? (
                   <td data-label={t('Discount', 'បញ្ចុះ')}>
                     <div className="discount-edit">

@@ -214,6 +214,17 @@ export interface SupplierRow {
   notes: string
 }
 
+export interface PendingPriceRow {
+  id: string
+  barcode: string
+  nameEn: string
+  nameKm: string
+  pendingQty: string
+  onHand: string
+  costUsd: string
+  currentPrice: string
+}
+
 export interface AdminSaleRow {
   id: string
   ticketNo: number
