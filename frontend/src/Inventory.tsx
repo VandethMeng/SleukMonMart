@@ -301,7 +301,8 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
           </select>
         </label>
         <label>{t('Quantity', 'ចំនួន')}<input value={receive.qty} onChange={(e) => setReceive({ ...receive, qty: e.target.value })} required /></label>
-        {canPrice ? <label>{t('Selling price', 'តម្លៃលក់')}<input value={receive.price} onChange={(e) => setReceive({ ...receive, price: e.target.value })} required /></label> : <p className="hint">{t('Manager will set the selling price before this stock can be sold.', 'អ្នកគ្រប់គ្រងនឹងកំណត់តម្លៃលក់ មុនស្តុកនេះអាចលក់បាន។')}</p>}
+        {canPrice ? <label>{t('Selling price', 'តម្លៃលក់')}<input value={receive.price} onChange={(e) => setReceive({ ...receive, price: e.target.value })} /></label> : <p className="hint">{t('Manager will set the selling price before this stock can be sold.', 'អ្នកគ្រប់គ្រងនឹងកំណត់តម្លៃលក់ មុនស្តុកនេះអាចលក់បាន។')}</p>}
+        {canPrice ? <p className="hint">{t('Leave selling price blank to import as inventory. A manager can set it later.', 'ទុកតម្លៃលក់ទទេដើម្បីនាំចូលជាស្តុក។ អ្នកគ្រប់គ្រងអាចកំណត់ពេលក្រោយ។')}</p> : null}
         <label>{t('Unit cost', 'ថ្លៃដើម')}<input value={receive.cost} onChange={(e) => setReceive({ ...receive, cost: e.target.value })} /></label>
         <label>{t('Expiry', 'ផុតកំណត់')}<input type="date" value={receive.expiry} onChange={(e) => setReceive({ ...receive, expiry: e.target.value })} /></label>
         <label>{t('Supplier', 'អ្នកផ្គត់ផ្គង់')}
@@ -338,7 +339,7 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
           <input type="file" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" onChange={(e) => setImportFile(e.target.files?.[0] || null)} />
         </label>
         <p className="hint">{canPrice
-          ? t('Import the inventory Excel with Item Name and Current Stock. Add a Selling price column to set prices now. Lot no. is automatic.', 'នាំចូលឯកសារ Excel ស្តុកដែលមាន Item Name និង Current Stock។ បន្ថែមជួរ Selling price ដើម្បីកំណត់តម្លៃភ្លាម។ លេខឡូត៍ស្វ័យប្រវត្តិ។')
+          ? t('Import the inventory Excel with Item Name and Current Stock. If Selling price is missing, stock is imported as inventory and a manager can set it later. Lot no. is automatic.', 'នាំចូលឯកសារ Excel ស្តុកដែលមាន Item Name និង Current Stock។ បើគ្មានតម្លៃលក់ ស្តុកនឹងនាំចូលជាស្តុក ហើយអ្នកគ្រប់គ្រងអាចកំណត់ពេលក្រោយ។ លេខឡូត៍ស្វ័យប្រវត្តិ។')
           : t('Import the inventory Excel with Item Name and Current Stock. Selling price cannot be uploaded. A manager must set it before sale. Lot no. is automatic.', 'នាំចូលឯកសារ Excel ស្តុកដែលមាន Item Name និង Current Stock។ មិនអាចបញ្ចូលតម្លៃលក់បានទេ។ អ្នកគ្រប់គ្រងត្រូវកំណត់មុនលក់។ លេខឡូត៍ស្វ័យប្រវត្តិ។')}</p>
         <div className="form-actions">
           <button type="button" className="ghost" onClick={() => void api.receiveTemplate().then((result) => { if (!result.ok) setError(result.error) })}>{t('Download template', 'ទាញគំរូ')}</button>
@@ -381,7 +382,8 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
         <label>{t('Name', 'ឈ្មោះ')}<input ref={nameRef} value={item.nameEn} onChange={(e) => setItem({ ...item, nameEn: e.target.value })} required /></label>
         <label>{t('Khmer name', 'ឈ្មោះខ្មែរ')}<input value={item.nameKm} onChange={(e) => setItem({ ...item, nameKm: e.target.value })} /></label>
         <label>{t('Category', 'ប្រភេទ')}<input value={item.category} onChange={(e) => setItem({ ...item, category: e.target.value })} /></label>
-        {canPrice ? <label>{t('Price', 'តម្លៃ')}<input value={item.price} onChange={(e) => setItem({ ...item, price: e.target.value })} required /></label> : <p className="hint">{t('Manager will set the selling price before this item can be sold.', 'អ្នកគ្រប់គ្រងនឹងកំណត់តម្លៃលក់ មុនទំនិញនេះអាចលក់បាន។')}</p>}
+        {canPrice ? <label>{t('Price', 'តម្លៃ')}<input value={item.price} onChange={(e) => setItem({ ...item, price: e.target.value })} /></label> : <p className="hint">{t('Manager will set the selling price before this item can be sold.', 'អ្នកគ្រប់គ្រងនឹងកំណត់តម្លៃលក់ មុនទំនិញនេះអាចលក់បាន។')}</p>}
+        {canPrice ? <p className="hint">{t('Leave selling price blank to add as inventory. A manager can set it later.', 'ទុកតម្លៃលក់ទទេដើម្បីបន្ថែមជាស្តុក។ អ្នកគ្រប់គ្រងអាចកំណត់ពេលក្រោយ។')}</p> : null}
         <label>{t('Opening qty', 'ចំនួនដើម')}<input value={item.qty} onChange={(e) => setItem({ ...item, qty: e.target.value })} /></label>
         <label>{t('Unit cost', 'ថ្លៃដើម')}<input value={item.cost} onChange={(e) => setItem({ ...item, cost: e.target.value })} /></label>
         <label>{t('Expiry', 'ផុតកំណត់')}<input type="date" value={item.expiry} onChange={(e) => setItem({ ...item, expiry: e.target.value })} /></label>

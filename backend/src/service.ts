@@ -1361,7 +1361,7 @@ export class PosService {
     if (qty.lte(0)) return { ok: false, error: 'Quantity must be positive' }
     const canPrice = Boolean(this.session?.perms.includes('product.price'))
     const price = dec(input.price || '0')
-    if (canPrice && price.lte(0)) return { ok: false, error: 'Selling price is required' }
+    const approvePrice = canPrice && price.gt(0)
     const supplier = this.requireSupplier(input.supplierId)
     if (!supplier.ok) return supplier
     const product = this.db.prepare('SELECT id, sku FROM products WHERE id = ? AND active = 1').get(input.productId) as { id: string; sku: string } | undefined
@@ -1371,14 +1371,14 @@ export class PosService {
       sku: product.sku,
       qty,
       cost: input.cost,
-      price: canPrice ? fixed(price, 4) : '',
+      price: approvePrice ? fixed(price, 4) : '',
       expiry: input.expiry,
       supplierId: input.supplierId,
-      approvePrice: canPrice
+      approvePrice
     })
     this.audit('stock.grn', 'batch', lot.batchId, input)
     this.bump()
-    return { ok: true, snapshot: this.snapshot(), toast: canPrice ? `Stock received · lot ${lot.lot}` : `Stock received · lot ${lot.lot} · waiting for manager price` }
+    return { ok: true, snapshot: this.snapshot(), toast: approvePrice ? `Stock received · lot ${lot.lot}` : `Stock received · lot ${lot.lot} · waiting for manager price` }
   }
 
   receiveTemplate(): ActionResult<ExportTable> {
@@ -1435,6 +1435,7 @@ export class PosService {
     }
     const pending: { productId: string; qty: string; cost: string; price: string; expiry: string; supplierId: string; line: number }[] = []
     const errors: string[] = []
+    const canPrice = Boolean(this.session?.perms.includes('product.price'))
     table.slice(1).forEach((row, index) => {
       const line = index + 2
       const code = String(row[codeCol] || '').trim()
@@ -1458,7 +1459,8 @@ export class PosService {
         errors.push(`Row ${line}: supplier is required`)
         return
       }
-      const price = priceCol >= 0 ? String(row[priceCol] || product.list_price || '').trim() : String(product.list_price || '')
+      const filePrice = priceCol >= 0 ? parseUsd(String(row[priceCol] || '')) : '0'
+      const price = canPrice && dec(filePrice).gt(0) ? filePrice : ''
       pending.push({
         productId: product.id,
         qty,
@@ -1471,11 +1473,18 @@ export class PosService {
     })
     if (errors.length) return { ok: false, error: errors.join(' · '), snapshot: this.snapshot() }
     if (!pending.length) return { ok: false, error: 'No quantity to import', snapshot: this.snapshot() }
+    let waiting = 0
     for (const row of pending) {
       const result = this.receive(row)
       if (!result.ok) return { ok: false, error: `Row ${row.line}: ${result.error}`, snapshot: this.snapshot() }
+      if (!canPrice || dec(row.price || '0').lte(0)) waiting += 1
     }
-    return { ok: true, snapshot: this.snapshot(), toast: `Imported ${pending.length} stock rows`, data: { imported: pending.length, errors: [] } }
+    return {
+      ok: true,
+      snapshot: this.snapshot(),
+      toast: waiting ? `Imported ${pending.length} stock rows · waiting for manager selling price` : `Imported ${pending.length} stock rows`,
+      data: { imported: pending.length, errors: [] }
+    }
   }
 
   createProduct(input: {
@@ -1505,9 +1514,9 @@ export class PosService {
     const qty = dec(input.qty || '0')
     if (qty.lt(0)) return { ok: false, error: 'Quantity cannot be negative' }
     const canPrice = Boolean(this.session?.perms.includes('product.price'))
-    if (canPrice && dec(input.price || '0').lte(0)) return { ok: false, error: 'Selling price is required' }
+    const approvePrice = canPrice && dec(input.price || '0').gt(0)
     const id = randomUUID()
-    const listPrice = canPrice ? fixed(dec(input.price || '0'), 4) : '0.0000'
+    const listPrice = approvePrice ? fixed(dec(input.price || '0'), 4) : '0.0000'
     let lot = ''
     tx(this.db, () => {
       this.db
@@ -1523,17 +1532,17 @@ export class PosService {
           sku,
           qty,
           cost: input.cost,
-          price: canPrice ? listPrice : '',
+          price: approvePrice ? listPrice : '',
           expiry: input.expiry,
           supplierId: input.supplierId,
-          approvePrice: canPrice
+          approvePrice
         }).lot
       }
       this.audit('stock.product', 'product', id, input)
     })
     this.bump()
-    const wait = !canPrice && qty.gt(0) ? ' · waiting for manager price' : ''
-    return { ok: true, snapshot: this.snapshot(), toast: lot ? `Item added · barcode ${barcode} · lot ${lot}${wait}` : `Item added · barcode ${barcode}`, data: { id, barcode } }
+    const wait = !approvePrice ? ' · waiting for manager price' : ''
+    return { ok: true, snapshot: this.snapshot(), toast: lot ? `Item added · barcode ${barcode} · lot ${lot}${wait}` : `Item added · barcode ${barcode}${wait}`, data: { id, barcode } }
   }
 
   pendingPrices(): ActionResult<PendingPriceRow[]> {
