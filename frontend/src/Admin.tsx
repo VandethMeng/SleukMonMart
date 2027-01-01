@@ -4,6 +4,7 @@ import { formatKhr, formatUsd } from '@sleuk/shared/money.ts'
 import { api } from './api'
 import { InventoryPanel } from './Inventory'
 import { BarChart, ChartGrid, DonutChart, FilterChip, LineChart, StatCard, StatGrid } from './Charts'
+import { StockAlertList } from './StockAlertList'
 
 type Lang = 'en' | 'km'
 type Tab = 'prices' | 'inventory' | 'purchase' | 'stock' | 'promotions' | 'sales' | 'imports' | 'shifts' | 'users'
@@ -98,6 +99,7 @@ export function AdminDashboard({
   const [salePick, setSalePick] = useState('')
   const [importPick, setImportPick] = useState('')
   const [purchaseQuery, setPurchaseQuery] = useState('')
+  const [stockQuery, setStockQuery] = useState('')
   const t = (en: string, km: string) => (lang === 'km' ? km : en)
 
   const loadStock = () => {
@@ -206,11 +208,13 @@ export function AdminDashboard({
   }, [imports, lang])
 
   const stockRows = stock.filter((row) => {
-    if (!stockPick) return true
-    if (stockPick === 'ok') return !row.low && !row.out
-    if (stockPick === 'low') return row.low && !row.out
-    if (stockPick === 'out') return row.out
-    return row.id === stockPick
+    if (stockPick === 'ok' && (row.low || row.out)) return false
+    if (stockPick === 'low' && !(row.low && !row.out)) return false
+    if (stockPick === 'out' && !row.out) return false
+    if (stockPick && !['ok', 'low', 'out'].includes(stockPick) && row.id !== stockPick) return false
+    const needle = stockQuery.trim().toLowerCase()
+    if (!needle) return true
+    return [row.nameEn, row.nameKm, row.barcode, row.sku, row.category, row.supplierName, row.supplierPhone].some((value) => (value || '').toLowerCase().includes(needle))
   })
   const saleRows = (sales?.rows || []).filter((row) => {
     if (!salePick) return true
@@ -261,11 +265,18 @@ export function AdminDashboard({
         </div>
         {error ? <p className="banner bad">{error}</p> : null}
         {notice ? <p className="banner ok">{notice}</p> : null}
-        {tab !== 'inventory' && stock.some((row) => row.out) ? (
-          <div className="stock-alert">
-            <b>{t('Out of stock', 'អស់ស្តុក')}</b>
-            <span className="scroll-names">{stock.filter((row) => row.out).map((row) => (lang === 'km' ? row.nameKm : row.nameEn)).join(', ')}</span>
-          </div>
+        {tab !== 'inventory' && tab !== 'purchase' ? (
+          <StockAlertList
+            lang={lang}
+            title={t('Out of stock', 'អស់ស្តុក')}
+            rows={stock.filter((row) => row.out).map((row) => ({
+              id: row.id,
+              barcode: row.barcode || row.sku,
+              nameEn: row.nameEn,
+              nameKm: row.nameKm,
+              qty: qtyText(row.onHand)
+            }))}
+          />
         ) : null}
         {tab === 'prices' ? <InventoryPanel lang={lang} onChanged={loadStock} perms={snap.user?.perms || []} showTitle={false} pricesOnly /> : null}
         {tab === 'inventory' ? <InventoryPanel lang={lang} onChanged={loadStock} perms={snap.user?.perms || []} showTitle={false} /> : null}
@@ -441,10 +452,13 @@ export function AdminDashboard({
               </div>
             ) : null}
             {stockPick ? <FilterChip label={`${t('Showing', 'បង្ហាញ')}: ${stockPickLabel}`} clearLabel={t('Clear', 'លុប')} onClear={() => setStockPick('')} /> : null}
-            <ChartGrid>
-              <BarChart title={t('On hand by item', 'ស្តុកតាមទំនិញ')} points={stockBars} selected={stockPick} onSelect={setStockPick} empty={t('No stock', 'គ្មានស្តុក')} hoverHint={t('Tap to filter', 'ចុចដើម្បីត្រង')} />
-              <DonutChart title={t('Stock status', 'ស្ថានភាពស្តុក')} points={stockStatus} selected={stockPick} onSelect={setStockPick} empty={t('No stock', 'គ្មានស្តុក')} hoverHint={t('Tap to filter', 'ចុចដើម្បីត្រង')} totalLabel={t('Items', 'ទំនិញ')} />
-            </ChartGrid>
+            <input
+              className="list-search"
+              type="search"
+              value={stockQuery}
+              onChange={(e) => setStockQuery(e.target.value)}
+              placeholder={t('Search item or barcode', 'ស្វែងរកទំនិញ ឬបាកូដ')}
+            />
             <div className="table-scroll">
               <table className="table">
                 <thead>
@@ -477,6 +491,10 @@ export function AdminDashboard({
                 </tbody>
               </table>
             </div>
+            <ChartGrid>
+              <BarChart title={t('On hand by item', 'ស្តុកតាមទំនិញ')} points={stockBars} selected={stockPick} onSelect={setStockPick} empty={t('No stock', 'គ្មានស្តុក')} hoverHint={t('Tap to filter', 'ចុចដើម្បីត្រង')} />
+              <DonutChart title={t('Stock status', 'ស្ថានភាពស្តុក')} points={stockStatus} selected={stockPick} onSelect={setStockPick} empty={t('No stock', 'គ្មានស្តុក')} hoverHint={t('Tap to filter', 'ចុចដើម្បីត្រង')} totalLabel={t('Items', 'ទំនិញ')} />
+            </ChartGrid>
           </>
         ) : null}
         {tab === 'sales' && sales ? (

@@ -395,7 +395,6 @@ function Cashier() {
       </header>
 
       {snap.recovery ? <Recovery snap={snap} onDone={apply} /> : null}
-      {snap.lowStock.length ? <div className="alert-strip">{t('Low stock', 'ស្តុកទាប')}: {snap.lowStock.map((s) => s.nameEn).join(', ')}</div> : null}
 
       {view === 'stock' ? <StockPanel lang={lang} onToast={show} /> : null}
       {view === 'inventory' ? <InventoryPanel lang={lang} padded perms={snap.user.perms} /> : null}
@@ -770,15 +769,6 @@ function StockPanel({ lang, onToast }: { lang: Lang; onToast: (s: string) => voi
   return (
     <section className="stock">
       <h2>{lang === 'km' ? 'ស្តុក' : 'Stock ledger'}</h2>
-      <BarChart
-        title={lang === 'km' ? 'ស្តុកតាមទំនិញ' : 'On hand by item'}
-        points={rows.map((row) => ({
-          id: String(row.id),
-          label: String(lang === 'km' ? row.name_km : row.name_en),
-          value: Number(row.on_hand || 0)
-        }))}
-        empty={lang === 'km' ? 'គ្មានស្តុក' : 'No stock'}
-      />
       <div className="table-scroll">
         <table className="table">
           <thead><tr><th>{lang === 'km' ? 'បាកូដ' : 'Barcode'}</th><th>Item</th><th>On hand</th><th>Expiry</th><th></th></tr></thead>
@@ -797,6 +787,15 @@ function StockPanel({ lang, onToast }: { lang: Lang; onToast: (s: string) => voi
           </tbody>
         </table>
       </div>
+      <BarChart
+        title={lang === 'km' ? 'ស្តុកតាមទំនិញ' : 'On hand by item'}
+        points={rows.map((row) => ({
+          id: String(row.id),
+          label: String(lang === 'km' ? row.name_km : row.name_en),
+          value: Number(row.on_hand || 0)
+        }))}
+        empty={lang === 'km' ? 'គ្មានស្តុក' : 'No stock'}
+      />
     </section>
   )
 }

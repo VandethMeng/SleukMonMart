@@ -4,6 +4,7 @@ import { formatUsd } from '@sleuk/shared/money.ts'
 import { api } from './api'
 import { InventoryPanel } from './Inventory'
 import { StatCard, StatGrid } from './Charts'
+import { StockAlertList } from './StockAlertList'
 
 type Lang = 'en' | 'km'
 type Tab = 'overview' | 'available' | 'out' | 'low' | 'waiting' | 'stock'
@@ -115,17 +116,29 @@ export function StaffDashboard({
             </StatGrid>
             {tab === 'overview' ? (
               <>
-                {data.outRows.length ? (
-                  <div className="stock-alert">
-                    <b>{t('Out of stock', 'អស់ស្តុក')} · {data.out}</b>
-                    <span className="scroll-names">{data.outRows.map((row) => (lang === 'km' ? row.nameKm : row.nameEn)).join(', ')}</span>
-                  </div>
-                ) : null}
-                {canSeeWaiting && data.waitingRows.length ? (
-                  <div className="stock-alert">
-                    <b>{t('Waiting for manager selling price', 'រង់ចាំអ្នកគ្រប់គ្រងកំណត់តម្លៃលក់')} · {data.waitingPrice}</b>
-                    <span className="scroll-names">{data.waitingRows.map((row) => (lang === 'km' ? row.nameKm : row.nameEn)).join(', ')}</span>
-                  </div>
+                <StockAlertList
+                  lang={lang}
+                  title={t('Out of stock', 'អស់ស្តុក')}
+                  rows={data.outRows.map((row) => ({
+                    id: row.id,
+                    barcode: row.barcode,
+                    nameEn: row.nameEn,
+                    nameKm: row.nameKm,
+                    qty: qtyText(canSeeWaiting ? row.onHand : row.sellable)
+                  }))}
+                />
+                {canSeeWaiting ? (
+                  <StockAlertList
+                    lang={lang}
+                    title={t('Waiting for manager selling price', 'រង់ចាំអ្នកគ្រប់គ្រងកំណត់តម្លៃលក់')}
+                    rows={data.waitingRows.map((row) => ({
+                      id: row.id,
+                      barcode: row.barcode,
+                      nameEn: row.nameEn,
+                      nameKm: row.nameKm,
+                      qty: qtyText(row.onHand)
+                    }))}
+                  />
                 ) : null}
               </>
             ) : (
@@ -141,8 +154,8 @@ export function StaffDashboard({
                   <table className="table">
                     <thead>
                       <tr>
-                        <th>{t('Barcode', 'បាកូដ')}</th>
                         <th>{t('Item', 'ទំនិញ')}</th>
+                        <th>{t('Barcode', 'បាកូដ')}</th>
                         <th>{t('Available', 'អាចលក់')}</th>
                         <th>{t('On hand', 'នៅសល់')}</th>
                         {canSell ? <th>{t('Price', 'តម្លៃ')}</th> : null}
@@ -151,8 +164,8 @@ export function StaffDashboard({
                     <tbody>
                       {rows.map((row) => (
                         <tr key={row.id} className={row.status === 'out' || row.status === 'waiting' ? 'out' : row.status === 'low' ? 'low' : ''}>
-                          <td data-label={t('Barcode', 'បាកូដ')}>{row.barcode}</td>
                           <td data-label={t('Item', 'ទំនិញ')}>{lang === 'km' ? row.nameKm : row.nameEn}</td>
+                          <td data-label={t('Barcode', 'បាកូដ')}>{row.barcode}</td>
                           <td className="num" data-label={t('Available', 'អាចលក់')}>{qtyText(row.sellable)}</td>
                           <td className="num" data-label={t('On hand', 'នៅសល់')}>{qtyText(row.onHand)}</td>
                           {canSell ? <td className="num" data-label={t('Price', 'តម្លៃ')}>{Number(row.priceUsd) > 0 ? formatUsd(row.priceUsd) : t('Waiting', 'រង់ចាំ')}</td> : null}

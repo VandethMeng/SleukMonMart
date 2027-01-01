@@ -3,6 +3,7 @@ import { formatUsd } from '@sleuk/shared/money.ts'
 import type { PendingPriceRow, StockChangeRow, SupplierRow } from '@sleuk/shared/types.ts'
 import { api } from './api'
 import { BarChart } from './Charts'
+import { StockAlertList } from './StockAlertList'
 
 type Lang = 'en' | 'km'
 type StockRow = {
@@ -196,11 +197,20 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
       {showTitle ? <h1>{t('Inventory', 'ស្តុក')}</h1> : null}
       {error ? <p className="banner bad">{error}</p> : null}
       {notice ? <p className="banner ok">{notice}</p> : null}
-      {pending.length ? (
-        <div className="stock-alert">
-          <b>{t('Waiting for manager selling price', 'រង់ចាំអ្នកគ្រប់គ្រងកំណត់តម្លៃលក់')} · {pending.length}</b>
-          <span className="scroll-names">{pending.map((row) => (lang === 'km' ? row.nameKm : row.nameEn)).join(', ')}</span>
-        </div>
+      {pending.length && !canPrice ? (
+        <StockAlertList
+          lang={lang}
+          title={t('Waiting for manager selling price', 'រង់ចាំអ្នកគ្រប់គ្រងកំណត់តម្លៃលក់')}
+          qtyLabelEn="Waiting qty"
+          qtyLabelKm="ចំនួនរង់ចាំ"
+          rows={pending.map((row) => ({
+            id: row.id,
+            barcode: row.barcode,
+            nameEn: row.nameEn,
+            nameKm: row.nameKm,
+            qty: row.pendingQty
+          }))}
+        />
       ) : null}
       {canPrice && (pending.length || pricesOnly) ? (
         <div className="price-panel" id="set-selling-price">
@@ -277,22 +287,16 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
         </div>
         <p className="hint">{t('Known barcode fills Add stock. Unknown barcode opens Add new item. Scan the same item again to add 1.', 'បាកូដដែលមានរួច បំពេញបន្ថែមស្តុក។ បាកូដថ្មី បើកបន្ថែមទំនិញថ្មី។ ស្កេនទំនិញដដែលម្ដងទៀត ដើម្បីបន្ថែម ១។')}</p>
       </form>
-      {stock.some((row) => Number(row.onHand) <= 0) ? (
-        <div className="stock-alert">
-          <b>{t('Out of stock', 'អស់ស្តុក')} · {stock.filter((row) => Number(row.onHand) <= 0).length}</b>
-          <span className="scroll-names">{stock.filter((row) => Number(row.onHand) <= 0).map((row) => (lang === 'km' ? row.nameKm : row.nameEn)).join(', ')}</span>
-        </div>
-      ) : null}
-      <BarChart
-        title={t('On hand by item', 'ស្តុកតាមទំនិញ')}
-        points={stock.map((row) => ({
+      <StockAlertList
+        lang={lang}
+        title={t('Out of stock', 'អស់ស្តុក')}
+        rows={stock.filter((row) => Number(row.onHand) <= 0).map((row) => ({
           id: row.id,
-          label: lang === 'km' ? row.nameKm : row.nameEn,
-          value: Number(row.onHand),
-          color: Number(row.onHand) <= 0 ? '#9d3b32' : Number(row.onHand) <= Number(row.reorderPoint) ? '#c9842a' : '#1c6b45'
+          barcode: row.barcode || row.sku,
+          nameEn: row.nameEn,
+          nameKm: row.nameKm,
+          qty: row.onHand
         }))}
-        empty={t('No stock', 'គ្មានស្តុក')}
-        hoverHint={t('On hand', 'នៅសល់')}
       />
       <form
         className="admin-form"
@@ -605,6 +609,17 @@ export function InventoryPanel({ lang, padded = false, onChanged, perms = [], sh
           </tbody>
         </table>
       </div>
+      <BarChart
+        title={t('On hand by item', 'ស្តុកតាមទំនិញ')}
+        points={stock.map((row) => ({
+          id: row.id,
+          label: lang === 'km' ? row.nameKm : row.nameEn,
+          value: Number(row.onHand),
+          color: Number(row.onHand) <= 0 ? '#9d3b32' : Number(row.onHand) <= Number(row.reorderPoint) ? '#c9842a' : '#1c6b45'
+        }))}
+        empty={t('No stock', 'គ្មានស្តុក')}
+        hoverHint={t('On hand', 'នៅសល់')}
+      />
       <h2>{t('Stock history', 'ប្រវត្តិស្តុក')}</h2>
       <div className="table-scroll">
         <table className="table">
